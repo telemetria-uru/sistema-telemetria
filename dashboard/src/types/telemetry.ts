@@ -87,6 +87,40 @@ export interface OverheadViewData {
   bandwidthByNode: NamedSeries[]
 }
 
+// Mensaje JSON emitido por api-consulta en /ws/live (server/src/live_hub.rs).
+export type WsLiveMessage =
+  | {
+      type: 'metrics'
+      nodeId: string
+      timestampMs: number
+      metrics: {
+        cpu?: { totalPct: number; perCorePct: number[] }
+        memory?: { ramUsedMb: number; ramUsedPct: number; swapUsedMb?: number }
+        requests?: Array<{
+          protocol: string
+          p50Ms?: number
+          p95Ms?: number
+          p99Ms?: number
+          throughputRps: number
+          errorRatePct: number
+        }>
+        overhead?: { cpuPct: number; rssMb: number; telemetryKbps: number }
+      }
+    }
+  | {
+      type: 'statusEvent'
+      nodeId: string
+      timestampMs: number
+      status: NodeStatus
+      lastHeartbeatMs: number
+      agentVersion: string
+    }
+
+export interface LiveSubscriptionHandlers {
+  onMessage: (message: WsLiveMessage) => void
+  onStateChange: (state: LiveConnectionState) => void
+}
+
 export interface TimeBounds {
   from: string
   to: string
@@ -113,6 +147,8 @@ export interface TelemetryClient {
     window: TimeWindow,
     signal?: AbortSignal,
   ): Promise<OverheadViewData>
+  // Suscripción en tiempo real a /ws/live con reconexión automática.
+  subscribeLive?(handlers: LiveSubscriptionHandlers): () => void
 }
 
 const PRESET_DURATION_MS: Record<'5m' | '1h' | '24h', number> = {

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { App } from './App'
 import type {
+  LiveSubscriptionHandlers,
   NodeDetailData,
   NodeSummary,
   OverheadViewData,
@@ -344,5 +345,46 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     expect(screen.getByText('umbral 2 %')).toBeTruthy()
     expect(screen.getByText('umbral 50 MB')).toBeTruthy()
     expect(screen.getByText('umbral 1 % del enlace')).toBeTruthy()
+  })
+
+  test('applies live WebSocket metrics and status events in real time', async () => {
+    let capturedHandlers: LiveSubscriptionHandlers | undefined
+    const client = createMockClient({
+      subscribeLive: vi.fn((handlers: LiveSubscriptionHandlers) => {
+        capturedHandlers = handlers
+        handlers.onStateChange('live')
+        return () => {}
+      }),
+    })
+
+    render(<App client={client} />)
+
+    await waitFor(() => {
+      expect(screen.getByText(/1 activos · 1 inactivos/)).toBeTruthy()
+    })
+
+    // Llega evento de recuperación en vivo para nodo-2 y métrica actualizada para nodo-1.
+    capturedHandlers?.onMessage({
+      type: 'statusEvent',
+      nodeId: 'nodo-2',
+      timestampMs: 1_700_000_030_000,
+      status: 'active',
+      lastHeartbeatMs: 1_700_000_030_000,
+      agentVersion: '0.1.0',
+    })
+    capturedHandlers?.onMessage({
+      type: 'metrics',
+      nodeId: 'nodo-1',
+      timestampMs: 1_700_000_031_000,
+      metrics: {
+        cpu: { totalPct: 77.5, perCorePct: [77.5] },
+      },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(/2 activos · 0 inactivos/)).toBeTruthy()
+      expect(screen.getByText('77,5 %')).toBeTruthy()
+      expect(screen.getByText('Latido recibido (en vivo)')).toBeTruthy()
+    })
   })
 })

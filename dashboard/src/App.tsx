@@ -64,6 +64,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
   const [overheadLoading, setOverheadLoading] = useState(false)
   const [statusEvents, setStatusEvents] = useState<NodeStatusLogEntry[]>([])
   const [phase, setPhase] = useState<LoadPhase>('loading-nodes')
+  const [wsState, setWsState] = useState<LiveConnectionState | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
   // Ruta crítica de renderizado (#29): primero estado y valores actuales; después series históricas.
@@ -183,10 +184,117 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     }
   }, [activeView, nodes, timeWindow, client])
 
+  // Suscripción en vivo a /ws/live para actualizar tarjetas, series y eventos en tiempo real.
+  useEffect(() => {
+    if (!client.subscribeLive) {
+      return
+    }
+
+    return client.subscribeLive({
+      onStateChange: setWsState,
+      onMessage: (message) => {
+        if (message.type === 'statusEvent') {
+          setNodes((prev) => {
+            const exists = prev.some((n) => n.nodeId === message.nodeId)
+            if (!exists) {
+              return [
+                ...prev,
+                {
+                  nodeId: message.nodeId,
+                  status: message.status,
+                  lastHeartbeatMs: message.lastHeartbeatMs || message.timestampMs,
+                  agentVersion: message.agentVersion,
+                  cpuPct: 0,
+                  ramUsedMb: 0,
+                  ramUsedPct: 0,
+                  throughputRps: 0,
+                  p95LatencyMs: null,
+                  errorRatePct: 0,
+                },
+              ]
+            }
+            return prev.map((n) =>
+              n.nodeId === message.nodeId
+                ? {
+                    ...n,
+                    status: message.status,
+                    lastHeartbeatMs: message.lastHeartbeatMs || message.timestampMs,
+                    agentVersion: message.agentVersion || n.agentVersion,
+                  }
+                : n,
+            )
+          })
+
+          setStatusEvents((prev) => [
+            {
+              id: `${message.nodeId}-${message.status}-${message.timestampMs}`,
+              timestampMs: message.timestampMs,
+              nodeId: message.nodeId,
+              status: message.status,
+              detail:
+                message.status === 'active'
+                  ? 'Latido recibido (en vivo)'
+                  : 'Sin latidos durante 15 s (3 latidos perdidos)',
+            },
+            ...prev.slice(0, 49),
+          ])
+          return
+        }
+
+        const { metrics } = message
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (n.nodeId !== message.nodeId) {
+              return n
+            }
+            const reqs = metrics.requests ?? []
+            const throughputRps =
+              reqs.length > 0
+                ? reqs.reduce((sum, r) => sum + r.throughputRps, 0)
+                : n.throughputRps
+            const p95Values = reqs
+              .map((r) => r.p95Ms)
+              .filter((v): v is number => typeof v === 'number')
+            const p95LatencyMs =
+              p95Values.length > 0 ? Math.max(...p95Values) : n.p95LatencyMs
+            const errorRatePct =
+              reqs.length > 0
+                ? Math.max(...reqs.map((r) => r.errorRatePct))
+                : n.errorRatePct
+
+            return {
+              ...n,
+              cpuPct: metrics.cpu ? metrics.cpu.totalPct : n.cpuPct,
+              ramUsedMb: metrics.memory ? metrics.memory.ramUsedMb : n.ramUsedMb,
+              ramUsedPct: metrics.memory ? metrics.memory.ramUsedPct : n.ramUsedPct,
+              throughputRps,
+              p95LatencyMs,
+              errorRatePct,
+              telemetryKbps: metrics.overhead
+                ? metrics.overhead.telemetryKbps
+                : n.telemetryKbps,
+            }
+          }),
+        )
+
+        if (metrics.cpu) {
+          const cpuPoint: SeriesPoint = {
+            timestampMs: message.timestampMs,
+            value: metrics.cpu.totalPct,
+          }
+          setSeriesByNode((prev) => ({
+            ...prev,
+            [message.nodeId]: [...(prev[message.nodeId] ?? []).slice(-299), cpuPoint],
+          }))
+        }
+      },
+    })
+  }, [client])
+
   const activeCount = nodes.filter((node) => node.status === 'active').length
   const inactiveCount = nodes.length - activeCount
   const liveState: LiveConnectionState =
-    phase === 'error' ? 'disconnected' : phase === 'loading-nodes' ? 'reconnecting' : 'live'
+    wsState ?? (phase === 'error' ? 'disconnected' : phase === 'loading-nodes' ? 'reconnecting' : 'live')
 
   const seriesPointsCount = Object.values(seriesByNode).reduce(
     (acc, points) => acc + points.length,

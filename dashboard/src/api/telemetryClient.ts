@@ -3,6 +3,7 @@
 import {
   resolveWindowBounds,
   type DiskPartitionMetric,
+  type LiveSubscriptionHandlers,
   type NamedSeries,
   type NodeDetailData,
   type NodeOverheadSummary,
@@ -11,6 +12,7 @@ import {
   type SeriesPoint,
   type TelemetryClient,
   type TimeWindow,
+  type WsLiveMessage,
 } from '../types/telemetry'
 
 const DEFAULT_API_BASE = '/api'
@@ -286,6 +288,72 @@ export function createHttpTelemetryClient(baseUrl: string = DEFAULT_API_BASE): T
       })
 
       return { summaries, cpuByNode, ramByNode, bandwidthByNode }
+    },
+
+    subscribeLive(handlers: LiveSubscriptionHandlers): () => void {
+      if (typeof WebSocket === 'undefined') {
+        return () => {}
+      }
+
+      const explicitUrl = import.meta.env.VITE_WS_URL as string | undefined
+      const wsUrl =
+        explicitUrl && explicitUrl.length > 0
+          ? explicitUrl
+          : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/live`
+
+      let closed = false
+      let socket: WebSocket | null = null
+      let retryTimer: ReturnType<typeof setTimeout> | null = null
+      let backoffMs = 1_000
+
+      const connect = () => {
+        if (closed) {
+          return
+        }
+        handlers.onStateChange('reconnecting')
+        socket = new WebSocket(wsUrl)
+
+        socket.onopen = () => {
+          backoffMs = 1_000
+          handlers.onStateChange('live')
+        }
+
+        socket.onmessage = (event: MessageEvent<string>) => {
+          try {
+            const parsed = JSON.parse(event.data) as WsLiveMessage
+            if (parsed && typeof parsed.nodeId === 'string') {
+              handlers.onMessage(parsed)
+            }
+          } catch {
+            // Ignora tramas malformadas sin interrumpir la sesión en vivo.
+          }
+        }
+
+        socket.onclose = () => {
+          if (closed) {
+            return
+          }
+          handlers.onStateChange('disconnected')
+          retryTimer = setTimeout(() => {
+            backoffMs = Math.min(15_000, backoffMs * 2)
+            connect()
+          }, backoffMs)
+        }
+
+        socket.onerror = () => {
+          socket?.close()
+        }
+      }
+
+      connect()
+
+      return () => {
+        closed = true
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer)
+        }
+        socket?.close()
+      }
     },
   }
 }
