@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { defaultTelemetryClient } from './api/telemetryClient'
 import { NodeDetailView } from './components/NodeDetailView'
+import { OverheadView } from './components/OverheadView'
 import { OverviewView } from './components/OverviewView'
 import { TopBar } from './components/TopBar'
 import type {
@@ -11,6 +12,7 @@ import type {
   NodeDetailData,
   NodeStatusLogEntry,
   NodeSummary,
+  OverheadViewData,
   SeriesPoint,
   TelemetryClient,
   TimeWindow,
@@ -58,6 +60,8 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
   const [seriesByNode, setSeriesByNode] = useState<Record<string, SeriesPoint[]>>({})
   const [nodeDetail, setNodeDetail] = useState<NodeDetailData | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
+  const [overheadData, setOverheadData] = useState<OverheadViewData | null>(null)
+  const [overheadLoading, setOverheadLoading] = useState(false)
   const [statusEvents, setStatusEvents] = useState<NodeStatusLogEntry[]>([])
   const [phase, setPhase] = useState<LoadPhase>('loading-nodes')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -142,6 +146,43 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     }
   }, [activeView, selectedNodeId, timeWindow, client])
 
+  // Carga el resumen de overhead y series comparativas por nodo al abrir la vista #32.
+  useEffect(() => {
+    if (activeView !== 'overhead' || !client.fetchOverhead) {
+      return
+    }
+
+    const controller = new AbortController()
+    let cancelled = false
+    const fetchOverhead = client.fetchOverhead
+    const nodeIds = nodes.map((node) => node.nodeId)
+
+    async function loadOverhead() {
+      setOverheadLoading(true)
+      try {
+        const data = await fetchOverhead(nodeIds, timeWindow, controller.signal)
+        if (!cancelled) {
+          setOverheadData(data)
+        }
+      } catch {
+        if (!cancelled) {
+          setOverheadData(null)
+        }
+      } finally {
+        if (!cancelled) {
+          setOverheadLoading(false)
+        }
+      }
+    }
+
+    void loadOverhead()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [activeView, nodes, timeWindow, client])
+
   const activeCount = nodes.filter((node) => node.status === 'active').length
   const inactiveCount = nodes.length - activeCount
   const liveState: LiveConnectionState =
@@ -209,13 +250,11 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         )}
 
         {activeView === 'overhead' && (
-          <section className="view-panel" role="tabpanel" aria-label="Overhead del agente">
-            <h2 className="view-panel__title">Overhead del agente</h2>
-            <p className="view-panel__hint">
-              Contenedor preparado para la tabla de cumplimiento p95 y gráficos frente a los
-              umbrales de la Tabla 4.2 (Figura 4.15 · issue #32).
-            </p>
-          </section>
+          <OverheadView
+            windowLabel={formatWindowLabel(timeWindow)}
+            data={overheadData}
+            loading={overheadLoading}
+          />
         )}
       </main>
     </div>

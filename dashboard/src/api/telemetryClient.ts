@@ -5,7 +5,9 @@ import {
   type DiskPartitionMetric,
   type NamedSeries,
   type NodeDetailData,
+  type NodeOverheadSummary,
   type NodeSummary,
+  type OverheadViewData,
   type SeriesPoint,
   type TelemetryClient,
   type TimeWindow,
@@ -232,6 +234,58 @@ export function createHttpTelemetryClient(baseUrl: string = DEFAULT_API_BASE): T
         agentBandwidth,
         nodeStatus: statusMap.get('active') ?? [],
       }
+    },
+
+    async fetchOverhead(
+      nodeIds: string[],
+      window: TimeWindow,
+      signal?: AbortSignal,
+    ): Promise<OverheadViewData> {
+      const { from, to } = resolveWindowBounds(window)
+      const params = new URLSearchParams({ from, to })
+
+      const summaryResp = await fetch(`${normalizedBase}/overhead?${params.toString()}`, {
+        signal,
+      })
+      if (!summaryResp.ok) {
+        throw new Error(`Failed to fetch overhead summaries: HTTP ${summaryResp.status}`)
+      }
+      const summaries = (await summaryResp.json()) as NodeOverheadSummary[]
+
+      const targetNodes =
+        nodeIds.length > 0 ? nodeIds : summaries.map((entry) => entry.nodeId)
+
+      const perNodeRaw = await Promise.all(
+        targetNodes.map(async (nodeId) => ({
+          nodeId,
+          rows: await fetchMeasurement(nodeId, 'agent_overhead', from, to, signal),
+        })),
+      )
+
+      const styles: ReadonlyArray<'solid' | 'dashed' | 'dotted'> = ['solid', 'dashed', 'dotted']
+      const cpuByNode: NamedSeries[] = []
+      const ramByNode: NamedSeries[] = []
+      const bandwidthByNode: NamedSeries[] = []
+
+      perNodeRaw.forEach(({ nodeId, rows }, idx) => {
+        const strokeStyle = styles[idx % styles.length]
+        const byField = toSeriesMap(rows, (p) => p.field)
+        const cpuPts = byField.get('cpu_pct') ?? []
+        const ramPts = byField.get('rss_mb') ?? []
+        const bwPts = byField.get('telemetry_kbps') ?? []
+
+        if (cpuPts.length > 0) {
+          cpuByNode.push({ id: `${nodeId}-cpu`, label: nodeId, points: cpuPts, strokeStyle })
+        }
+        if (ramPts.length > 0) {
+          ramByNode.push({ id: `${nodeId}-ram`, label: nodeId, points: ramPts, strokeStyle })
+        }
+        if (bwPts.length > 0) {
+          bandwidthByNode.push({ id: `${nodeId}-bw`, label: nodeId, points: bwPts, strokeStyle })
+        }
+      })
+
+      return { summaries, cpuByNode, ramByNode, bandwidthByNode }
     },
   }
 }

@@ -716,3 +716,43 @@ body {
   border-radius: 999px;
   background: var(--accent);
 }
+
+/* ---------- Vista de overhead (#32, Figura 4.15) ---------- */
+
+.overhead-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.overhead-table td,
+.overhead-table th {
+  white-space: nowrap;
+}
+
+.compliance-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.compliance-badge--ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.compliance-badge--fail {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.overhead-note {
+  margin: 0.85rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
