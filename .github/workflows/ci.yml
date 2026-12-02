@@ -1,4 +1,4 @@
-# Etapas 1 a 3 de la Tabla 4.6. Las etapas 4 (integración) y 5 (artefactos) se añaden en el issue #34.
+# Etapas 1 a 5 de la Tabla 4.6 (contrato, agente/servidor, dashboard, integración y artefactos).
 name: CI
 
 on:
@@ -66,3 +66,63 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  integration:
+    name: 4. Integración (Docker Compose)
+    runs-on: ubuntu-latest
+    needs: [contract, rust, dashboard]
+    if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Preparar entorno local de integración
+        run: cp .env.example .env
+      - name: Levantar servicios con Docker Compose
+        run: docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
+      - name: Prueba de humo sobre api-consulta e ingesta-grpc
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/health | grep -q '"ok"'; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://localhost:8080/health
+          for i in $(seq 1 15); do
+            NODES=$(curl -fsS http://localhost:8080/api/nodes)
+            if echo "$NODES" | grep -q 'node-sim-1' && echo "$NODES" | grep -q 'node-sim-2'; then
+              echo "Active simulated nodes verified: $NODES"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for simulated agents to register in InfluxDB"
+          exit 1
+      - name: Volcar logs en caso de fallo
+        if: failure()
+        run: docker compose --env-file .env -f deploy/docker-compose.yml logs --no-color
+      - name: Limpiar contenedores y volúmenes
+        if: always()
+        run: docker compose --env-file .env -f deploy/docker-compose.yml down -v
+
+  artifacts:
+    name: 5. Artefactos de entrega
+    runs-on: ubuntu-latest
+    needs: [integration]
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Instalar toolchain y target estático musl
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar binario estático del agente
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl --bin agente-telemetria
+      - name: Publicar artefacto del agente
+        uses: actions/upload-artifact@v4
+        with:
+          name: agente-telemetria-linux-x86_64-musl
+          path: target/x86_64-unknown-linux-musl/release/agente-telemetria
+      - name: Construir imágenes Docker del entorno
+        run: docker compose --env-file .env.example -f deploy/docker-compose.yml build
