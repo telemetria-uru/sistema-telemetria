@@ -10,13 +10,14 @@ use server::aggregator::{Aggregator, DEFAULT_LINK_CAPACITY_BPS};
 use server::heartbeat::{DEFAULT_HEARTBEAT_TIMEOUT, HeartbeatMonitor};
 use server::influx::{InfluxConfig, InfluxWriter};
 use server::ingest::IngestService;
+use server::live::{DEFAULT_LIVE_CHANNEL_CAPACITY, LiveBroadcaster};
 use server::queue::{DEFAULT_INGEST_QUEUE_CAPACITY, IngestQueue};
 use server::registry::NodeRegistry;
 use tonic::transport::Server;
 use tracing::{debug, info, warn};
 use tracing_subscriber::EnvFilter;
 
-/// Dirección de escucha por defecto para `TelemetryService` (puerto 50051).
+/// Dirección de escucha por defecto para `TelemetryService` y `LiveFeedService` (puerto 50051).
 const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:50051";
 
 /// Inicializa el registro estructurado respetando `RUST_LOG`.
@@ -83,6 +84,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let (queue, receiver) = IngestQueue::new(queue_capacity);
     let registry = Arc::new(NodeRegistry::new());
+    let live = LiveBroadcaster::new(DEFAULT_LIVE_CHANNEL_CAPACITY);
 
     let (influx_writer, influx_handle) = match InfluxConfig::from_env() {
         Some(cfg) => {
@@ -95,16 +97,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    // LiveBroadcaster (#26) recibirá estos eventos de estado en la siguiente iteración.
+    let live_for_heartbeat = live.clone();
     let (monitor, monitor_handle) = HeartbeatMonitor::spawn(
         Arc::clone(&registry),
         heartbeat_timeout,
         influx_writer.clone(),
-        |update| {
-            debug!(node_id = %update.node_id, "node status event emitted");
+        move |update| {
+            let subscribers = live_for_heartbeat.publish(update);
+            debug!(subscribers, "published node status live update");
         },
     );
 
+    let live_for_aggregator = live.clone();
     let aggregator = Aggregator::new(link_capacity_bps);
     let consumer = tokio::spawn(async move {
         let mut agg = aggregator;
@@ -121,6 +125,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 {
                     warn!(error = %err, "failed to enqueue points to influx writer");
                 }
+                for update in batch.live_updates {
+                    live_for_aggregator.publish(update);
+                }
             }
         }
     });
@@ -134,8 +141,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "starting ingesta-grpc server"
     );
 
+    let service = IngestService::new(queue, registry, Some(monitor), live);
     Server::builder()
-        .add_service(IngestService::new(queue, registry, Some(monitor)).into_server())
+        .add_service(service.clone().into_server())
+        .add_service(service.into_live_feed_server())
         .serve_with_shutdown(addr, shutdown_signal())
         .await?;
 

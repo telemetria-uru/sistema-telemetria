@@ -1,10 +1,14 @@
-//! Servicio gRPC de ingesta de telemetría (Figuras 4.6, 4.8 y 4.12).
+//! Servicio gRPC de ingesta y difusión en vivo (Figuras 4.6, 4.8 y 4.12).
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use telemetry_proto::v1::live_feed_service_server::{LiveFeedService, LiveFeedServiceServer};
 use telemetry_proto::v1::telemetry_service_server::{TelemetryService, TelemetryServiceServer};
-use telemetry_proto::v1::{BatchAck, HeartbeatRequest, HeartbeatResponse, MetricBatch};
+use telemetry_proto::v1::{
+    BatchAck, HeartbeatRequest, HeartbeatResponse, LiveRequest, LiveUpdate, MetricBatch,
+};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
@@ -12,39 +16,51 @@ use tonic::{Request, Response, Status, Streaming};
 use tracing::{debug, info, warn};
 
 use crate::heartbeat::HeartbeatMonitor;
+use crate::live::LiveBroadcaster;
 use crate::queue::{BatchEnvelope, IngestQueue};
 use crate::registry::NodeRegistry;
 
 /// Capacidad del canal de acuses por flujo activo de un agente.
 const ACK_CHANNEL_CAPACITY: usize = 64;
+/// Capacidad del canal saliente por suscriptor interno de `LiveFeedService`.
+const LIVE_STREAM_CAPACITY: usize = 64;
 
-/// Implementación del servicio `TelemetryService` en `ingesta-grpc`.
+/// Implementación de `TelemetryService` y `LiveFeedService` en `ingesta-grpc` (Figura 4.6).
 #[derive(Debug, Clone)]
 pub struct IngestService {
     queue: IngestQueue,
     registry: Arc<NodeRegistry>,
     monitor: Option<HeartbeatMonitor>,
+    live: LiveBroadcaster,
 }
 
 impl IngestService {
-    /// Crea una nueva instancia del servicio de ingesta conectada a `queue`, `registry` y `monitor`.
+    /// Crea una nueva instancia conectada a `queue`, `registry`, `monitor` y `live`.
     #[must_use]
     pub fn new(
         queue: IngestQueue,
         registry: Arc<NodeRegistry>,
         monitor: Option<HeartbeatMonitor>,
+        live: LiveBroadcaster,
     ) -> Self {
         Self {
             queue,
             registry,
             monitor,
+            live,
         }
     }
 
-    /// Envuelve el servicio en el servidor gRPC generado por tonic.
+    /// Envuelve el servicio en el servidor gRPC `TelemetryServiceServer`.
     #[must_use]
     pub fn into_server(self) -> TelemetryServiceServer<Self> {
         TelemetryServiceServer::new(self)
+    }
+
+    /// Envuelve el servicio en el servidor gRPC interno `LiveFeedServiceServer`.
+    #[must_use]
+    pub fn into_live_feed_server(self) -> LiveFeedServiceServer<Self> {
+        LiveFeedServiceServer::new(self)
     }
 }
 
@@ -159,6 +175,52 @@ impl TelemetryService for IngestService {
     }
 }
 
+#[tonic::async_trait]
+impl LiveFeedService for IngestService {
+    type SubscribeLiveStream = ReceiverStream<Result<LiveUpdate, Status>>;
+
+    async fn subscribe_live(
+        &self,
+        request: Request<LiveRequest>,
+    ) -> Result<Response<Self::SubscribeLiveStream>, Status> {
+        let filter_node_id = request.into_inner().node_id;
+        let mut live_rx = self.live.subscribe();
+        let (tx, rx) = mpsc::channel(LIVE_STREAM_CAPACITY);
+
+        tokio::spawn(async move {
+            info!(
+                filter = if filter_node_id.is_empty() {
+                    "*"
+                } else {
+                    filter_node_id.as_str()
+                },
+                "live feed subscriber connected"
+            );
+
+            loop {
+                match live_rx.recv().await {
+                    Ok(update) => {
+                        if !filter_node_id.is_empty() && update.node_id != filter_node_id {
+                            continue;
+                        }
+                        if tx.send(Ok(update)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "live feed subscriber lagged behind broadcast");
+                    }
+                    Err(RecvError::Closed) => break,
+                }
+            }
+
+            info!("live feed subscriber disconnected");
+        });
+
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,27 +228,36 @@ mod tests {
     use std::net::SocketAddr;
     use std::time::Duration;
     use telemetry_proto::v1::MetricSample;
+    use telemetry_proto::v1::live_feed_service_client::LiveFeedServiceClient;
     use telemetry_proto::v1::telemetry_service_client::TelemetryServiceClient;
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
-    use tokio::time::timeout;
+    use tokio::time::{sleep, timeout};
     use tokio_stream::wrappers::TcpListenerStream;
     use tonic::transport::Server;
 
-    // Levanta un servidor gRPC efímero en localhost con una cola de capacidad configurable.
+    // Levanta un servidor gRPC efímero en localhost con TelemetryService y LiveFeedService.
     async fn spawn_test_server(
         queue_capacity: usize,
-    ) -> (SocketAddr, IngestQueueReceiver, oneshot::Sender<()>) {
+    ) -> (
+        SocketAddr,
+        IngestQueueReceiver,
+        LiveBroadcaster,
+        oneshot::Sender<()>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let incoming = TcpListenerStream::new(listener);
         let (queue, receiver) = IngestQueue::new(queue_capacity);
         let registry = Arc::new(NodeRegistry::new());
+        let live = LiveBroadcaster::default();
+        let service = IngestService::new(queue, registry, None, live.clone());
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
         tokio::spawn(async move {
             Server::builder()
-                .add_service(IngestService::new(queue, registry, None).into_server())
+                .add_service(service.clone().into_server())
+                .add_service(service.into_live_feed_server())
                 .serve_with_incoming_shutdown(incoming, async {
                     let _ = shutdown_rx.await;
                 })
@@ -194,12 +265,12 @@ mod tests {
                 .unwrap();
         });
 
-        (addr, receiver, shutdown_tx)
+        (addr, receiver, live, shutdown_tx)
     }
 
     #[tokio::test]
     async fn stream_metrics_enqueues_and_acknowledges_each_batch_in_order() {
-        let (addr, mut queue_rx, shutdown_tx) = spawn_test_server(8).await;
+        let (addr, mut queue_rx, _live, shutdown_tx) = spawn_test_server(8).await;
         let endpoint = format!("http://{addr}");
         let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
 
@@ -244,7 +315,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_metrics_drops_invalid_batch_with_empty_node_id() {
-        let (addr, mut queue_rx, shutdown_tx) = spawn_test_server(4).await;
+        let (addr, mut queue_rx, _live, shutdown_tx) = spawn_test_server(4).await;
         let endpoint = format!("http://{addr}");
         let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
 
@@ -278,7 +349,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_metrics_pauses_acks_under_queue_backpressure() {
-        let (addr, mut queue_rx, shutdown_tx) = spawn_test_server(1).await;
+        let (addr, mut queue_rx, _live, shutdown_tx) = spawn_test_server(1).await;
         let endpoint = format!("http://{addr}");
         let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
 
@@ -338,7 +409,7 @@ mod tests {
 
     #[tokio::test]
     async fn heartbeat_returns_server_timestamp() {
-        let (addr, _queue_rx, shutdown_tx) = spawn_test_server(4).await;
+        let (addr, _queue_rx, _live, shutdown_tx) = spawn_test_server(4).await;
         let endpoint = format!("http://{addr}");
         let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
 
@@ -353,6 +424,71 @@ mod tests {
             .into_inner();
 
         assert!(response.server_time_ms > 0);
+        let _ = shutdown_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn subscribe_live_streams_updates_and_respects_node_filter() {
+        let (addr, _queue_rx, live, shutdown_tx) = spawn_test_server(4).await;
+        let endpoint = format!("http://{addr}");
+
+        let mut all_client = LiveFeedServiceClient::connect(endpoint.clone())
+            .await
+            .unwrap();
+        let mut filtered_client = LiveFeedServiceClient::connect(endpoint).await.unwrap();
+
+        let mut all_stream = all_client
+            .subscribe_live(LiveRequest {
+                node_id: String::new(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+
+        let mut node1_stream = filtered_client
+            .subscribe_live(LiveRequest {
+                node_id: "node-1".into(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+
+        // Pequeña espera para asegurar que las tareas de suscripción estén registradas.
+        sleep(Duration::from_millis(20)).await;
+
+        live.publish(LiveUpdate {
+            node_id: "node-2".into(),
+            timestamp_ms: 100,
+            update: None,
+        });
+        live.publish(LiveUpdate {
+            node_id: "node-1".into(),
+            timestamp_ms: 200,
+            update: None,
+        });
+
+        let u1 = timeout(Duration::from_secs(1), all_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let u2 = timeout(Duration::from_secs(1), all_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(u1.node_id, "node-2");
+        assert_eq!(u2.node_id, "node-1");
+
+        // El suscriptor filtrado solo recibe node-1.
+        let f1 = timeout(Duration::from_secs(1), node1_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(f1.node_id, "node-1");
+        assert_eq!(f1.timestamp_ms, 200);
+
         let _ = shutdown_tx.send(());
     }
 }
