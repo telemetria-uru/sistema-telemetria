@@ -9,6 +9,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY proto ./proto
 COPY server ./server
 COPY agent ./agent
+COPY lab ./lab
 
 RUN test -n "${BIN}" && cargo build --release --locked --bin "${BIN}"
 

@@ -8,7 +8,6 @@ dashboard/coverage/
 .git/
 .github/
 docs/
-lab/
 
 # Secretos y entorno local
 .env
