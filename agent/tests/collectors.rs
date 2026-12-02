@@ -19,50 +19,71 @@ fn collect(collector: &mut dyn Collector) -> MetricSample {
     sample
 }
 
+/// Memoria recién liberada que cada CPU guarda para reutilizarla. El núcleo la cuenta como usada, así que
+/// una reserva atendida desde ahí no aumenta la RAM usada.
+fn cpu_lists_bytes() -> u64 {
+    let zones = std::fs::read_to_string("/proc/zoneinfo").unwrap();
+    let pages: u64 = zones
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("count:")?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .sum();
+    pages * rustix::param::page_size() as u64
+}
+
 // Una sola prueba: las cargas en paralelo se contaminarían entre sí.
 #[test]
 fn readings_match_known_loads() {
-    // CPU: un hilo ocupado durante 1 s equivale a un núcleo completo.
+    // CPU: un hilo ocupado durante 1 s equivale a un núcleo completo. En una máquina virtual el anfitrión
+    // puede quitarle parte de ese segundo, y entonces se repite la medida.
     let tx_bytes = Arc::new(AtomicU64::new(1_000));
     let mut cpu = CpuCollector::new().unwrap();
     let mut own = SelfMonitor::new(tx_bytes.clone()).unwrap();
-    let start = Instant::now();
-    let mut n = 0u64;
-    while start.elapsed() < Duration::from_secs(1) {
-        n = std::hint::black_box(n + 1);
-    }
     tx_bytes.fetch_add(4_321, Ordering::Relaxed);
-    let usage = collect(&mut cpu).cpu.unwrap();
-    let agent = collect(&mut own).agent.unwrap();
-    let one_core = 100.0 / usage.per_core_pct.len() as f32;
-    assert!(
-        usage.total_pct > one_core * 0.8,
-        "{usage:?}, one core is {one_core}"
-    );
-    // El hilo pudo cambiar de núcleo: la suma de los núcleos sí debe contenerlo.
-    assert!(usage.per_core_pct.iter().sum::<f32>() > 80.0, "{usage:?}");
-    assert!(
-        (agent.cpu_pct - one_core).abs() < one_core * 0.15,
-        "{agent:?}, one core is {one_core}"
-    );
-    assert_eq!(agent.telemetry_tx_bytes, 4_321);
+    assert_eq!(collect(&mut own).agent.unwrap().telemetry_tx_bytes, 4_321);
+    let mut readings = Vec::new();
+    let reflected = (0..5).any(|_| {
+        collect(&mut cpu);
+        collect(&mut own);
+        let start = Instant::now();
+        let mut n = 0u64;
+        while start.elapsed() < Duration::from_secs(1) {
+            n = std::hint::black_box(n + 1);
+        }
+        let usage = collect(&mut cpu).cpu.unwrap();
+        let agent_pct = collect(&mut own).agent.unwrap().cpu_pct;
+        let one_core = 100.0 / usage.per_core_pct.len() as f32;
+        // El hilo pudo cambiar de núcleo: la suma de los núcleos sí debe contenerlo.
+        let matches = usage.total_pct > one_core * 0.8
+            && usage.per_core_pct.iter().sum::<f32>() > 80.0
+            && (agent_pct - one_core).abs() < one_core * 0.15;
+        readings.push((usage, agent_pct));
+        matches
+    });
+    assert!(reflected, "one busy core was not reflected: {readings:?}");
 
     // Memoria: reservar y tocar 64 MiB se refleja en la RAM del nodo y en la residente del proceso.
     let mut memory = MemoryCollector::default();
     let first = collect(&mut memory).memory.unwrap();
-    // La RAM usada es de todo el nodo: si otro proceso libera memoria justo a la vez, se repite la medida.
-    let grown = (0..5).any(|_| {
-        let before = collect(&mut memory).memory.unwrap().ram_used_bytes;
+    // Es una medida de todo el nodo: si otro proceso reserva o libera a la vez, se repite.
+    let mut growths = Vec::new();
+    let reflected = (0..5).any(|_| {
+        let before = collect(&mut memory).memory.unwrap().ram_used_bytes - cpu_lists_bytes();
         let rss_before = collect(&mut own).agent.unwrap().rss_bytes;
         let block = std::hint::black_box(vec![1u8; 64 << 20]);
-        let after = collect(&mut memory).memory.unwrap().ram_used_bytes;
+        let after = collect(&mut memory).memory.unwrap().ram_used_bytes - cpu_lists_bytes();
         let rss = collect(&mut own).agent.unwrap().rss_bytes - rss_before;
         drop(block);
         assert!((60 << 20..70 << 20).contains(&rss), "rss grew {rss} bytes");
-        std::thread::sleep(Duration::from_millis(200));
-        (48 << 20..80 << 20).contains(&after.saturating_sub(before))
+        growths.push(after as i64 - before as i64);
+        (56 << 20..72 << 20).contains(growths.last().unwrap())
     });
-    assert!(grown, "used memory never reflected the 64 MiB block");
+    assert!(reflected, "used memory grew {growths:?} bytes, not 64 MiB");
     let second = collect(&mut memory).memory.unwrap();
     assert!(first.swap_total_bytes.is_some() && second.swap_total_bytes.is_none());
 
