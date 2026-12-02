@@ -8,9 +8,23 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-telemetry-proto.workspace = true
-
 [[bin]]
 name = "agente-telemetria"
 path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde = { version = "1", features = ["derive"] }
+telemetry-proto.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+tonic.workspace = true
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util"] }
+tokio-stream = { workspace = true, features = ["net"] }
