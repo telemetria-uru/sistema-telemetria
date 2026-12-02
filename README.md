@@ -11,7 +11,7 @@ Sistema distribuido para el monitoreo y análisis de métricas de rendimiento en
 | `server/` | Servidor central: binarios `ingesta-grpc` (ingesta, heartbeat y agregación) y `api-consulta` (REST y WebSocket) |
 | `dashboard/` | Tablero web (SPA en React) |
 | `deploy/` | Docker Compose y configuración de InfluxDB para integración y laboratorio |
-| `lab/` | Servicio comercial de prueba y generador de carga de la Fase 4 |
+| `lab/` | Enlace al servicio comercial de prueba y al generador de carga ([gacetin-distribuido](https://github.com/telemetria-uru/gacetin-distribuido)) |
 | `docs/` | Fuentes editables de los diagramas |
 | `.github/workflows/` | Pipeline de integración continua |
 
