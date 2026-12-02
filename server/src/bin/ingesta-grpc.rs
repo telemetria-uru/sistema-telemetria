@@ -4,6 +4,7 @@ use std::env;
 use std::error::Error;
 use std::net::SocketAddr;
 
+use server::aggregator::{Aggregator, DEFAULT_LINK_CAPACITY_BPS};
 use server::ingest::IngestService;
 use server::queue::{DEFAULT_INGEST_QUEUE_CAPACITY, IngestQueue};
 use tonic::transport::Server;
@@ -36,6 +37,17 @@ fn resolve_queue_capacity() -> Result<usize, Box<dyn Error>> {
     }
 }
 
+/// Resuelve la capacidad nominal del enlace en bps desde `LINK_CAPACITY_BPS` (1 Gbps por defecto).
+fn resolve_link_capacity_bps() -> Result<u64, Box<dyn Error>> {
+    match env::var("LINK_CAPACITY_BPS") {
+        Ok(raw) => {
+            let value: u64 = raw.parse()?;
+            Ok(value.max(1))
+        }
+        Err(_) => Ok(DEFAULT_LINK_CAPACITY_BPS),
+    }
+}
+
 /// Espera una señal de terminación para cerrar el servidor de forma ordenada.
 async fn shutdown_signal() {
     if let Err(err) = tokio::signal::ctrl_c().await {
@@ -50,23 +62,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let addr = resolve_listen_addr()?;
     let queue_capacity = resolve_queue_capacity()?;
-    let (queue, mut receiver) = IngestQueue::new(queue_capacity);
+    let link_capacity_bps = resolve_link_capacity_bps()?;
+    let (queue, receiver) = IngestQueue::new(queue_capacity);
 
-    // Consumidor provisional hasta incorporar Aggregator en el issue #23.
-    let consumer = tokio::spawn(async move {
-        while let Some(envelope) = receiver.recv().await {
-            debug!(
-                node_id = %envelope.batch.node_id,
-                batch_seq = envelope.batch.batch_seq,
-                "dequeued metric batch"
-            );
-        }
-    });
+    let aggregator = Aggregator::new(link_capacity_bps);
+    // InfluxWriter (#24) y LiveBroadcaster (#26) se conectarán en este callback.
+    let consumer = tokio::spawn(aggregator.run(receiver, |batch| {
+        debug!(
+            points = batch.points.len(),
+            live_updates = batch.live_updates.len(),
+            "batch aggregated"
+        );
+    }));
 
     info!(
         version = env!("CARGO_PKG_VERSION"),
         %addr,
         queue_capacity = queue.capacity(),
+        link_capacity_bps,
         "starting ingesta-grpc server"
     );
 
