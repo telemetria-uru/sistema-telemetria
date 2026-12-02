@@ -1,11 +1,13 @@
-// Estructura principal del dashboard: barra superior, selector de ventana y carga en dos fases (#29).
+// Estructura principal del dashboard: barra superior, selector de ventana y vistas (#29 y #30).
 
 import { useEffect, useState } from 'react'
 import { defaultTelemetryClient } from './api/telemetryClient'
+import { OverviewView } from './components/OverviewView'
 import { TopBar } from './components/TopBar'
 import type {
   DashboardView,
   LiveConnectionState,
+  NodeStatusLogEntry,
   NodeSummary,
   SeriesPoint,
   TelemetryClient,
@@ -30,11 +32,29 @@ function formatWindowLabel(window: TimeWindow): string {
   return labels[window.preset]
 }
 
+// Genera el registro inicial de eventos a partir del estado reportado por /api/nodes.
+function buildInitialEvents(nodes: NodeSummary[]): NodeStatusLogEntry[] {
+  return nodes
+    .map((node) => ({
+      id: `${node.nodeId}-${node.status}-${node.lastHeartbeatMs}`,
+      timestampMs: node.lastHeartbeatMs,
+      nodeId: node.nodeId,
+      status: node.status,
+      detail:
+        node.status === 'active'
+          ? 'Registro inicial del nodo'
+          : 'Sin latidos durante 15 s (3 latidos perdidos)',
+    }))
+    .sort((a, b) => b.timestampMs - a.timestampMs)
+}
+
 export function App({ client = defaultTelemetryClient }: AppProps) {
   const [activeView, setActiveView] = useState<DashboardView>('overview')
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [timeWindow, setTimeWindow] = useState<TimeWindow>({ preset: '5m' })
   const [nodes, setNodes] = useState<NodeSummary[]>([])
   const [seriesByNode, setSeriesByNode] = useState<Record<string, SeriesPoint[]>>({})
+  const [statusEvents, setStatusEvents] = useState<NodeStatusLogEntry[]>([])
   const [phase, setPhase] = useState<LoadPhase>('loading-nodes')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
@@ -51,6 +71,8 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         }
 
         setNodes(fetchedNodes)
+        setStatusEvents(buildInitialEvents(fetchedNodes))
+        setSelectedNodeId((prev) => prev ?? fetchedNodes[0]?.nodeId ?? null)
         setErrorMessage(null)
         setPhase('loading-series')
 
@@ -90,6 +112,11 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     0,
   )
 
+  const handleOpenNodeDetail = (nodeId: string) => {
+    setSelectedNodeId(nodeId)
+    setActiveView('detail')
+  }
+
   return (
     <div className="app-shell">
       <TopBar
@@ -123,18 +150,19 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         </section>
 
         {activeView === 'overview' && (
-          <section className="view-panel" role="tabpanel" aria-label="Vista general">
-            <h2 className="view-panel__title">Vista general de nodos</h2>
-            <p className="view-panel__hint">
-              Contenedor preparado para tarjetas de nodos, resumen del sistema y registro de eventos
-              (Figura 4.13 · issue #30).
-            </p>
-          </section>
+          <OverviewView
+            nodes={nodes}
+            seriesByNode={seriesByNode}
+            statusEvents={statusEvents}
+            onSelectNode={handleOpenNodeDetail}
+          />
         )}
 
         {activeView === 'detail' && (
           <section className="view-panel" role="tabpanel" aria-label="Detalle de nodo">
-            <h2 className="view-panel__title">Detalle de nodo</h2>
+            <h2 className="view-panel__title">
+              Detalle de nodo{selectedNodeId ? ` · ${selectedNodeId}` : ''}
+            </h2>
             <p className="view-panel__hint">
               Contenedor preparado para hardware, rendimiento de red y overhead por nodo (Figura
               4.14 · issue #31).

@@ -23,6 +23,15 @@ export interface NodeSummary {
   throughputRps: number
   p95LatencyMs: number | null
   errorRatePct: number
+  telemetryKbps?: number
+}
+
+export interface NodeStatusLogEntry {
+  id: string
+  timestampMs: number
+  nodeId: string
+  status: NodeStatus
+  detail: string
 }
 
 export interface SeriesPoint {

@@ -18,7 +18,8 @@ const SAMPLE_NODES: NodeSummary[] = [
     ramUsedPct: 50,
     throughputRps: 310,
     p95LatencyMs: 12.4,
-    errorRatePct: 0.1,
+    errorRatePct: 0.2,
+    telemetryKbps: 14.5,
   },
   {
     nodeId: 'nodo-2',
@@ -31,6 +32,7 @@ const SAMPLE_NODES: NodeSummary[] = [
     throughputRps: 0,
     p95LatencyMs: null,
     errorRatePct: 0,
+    telemetryKbps: 0,
   },
 ]
 
@@ -40,13 +42,16 @@ function createMockClient(
   return {
     fetchNodes: vi.fn(async () => SAMPLE_NODES),
     fetchSeries: vi.fn(async () => ({
-      'nodo-1': [{ timestampMs: 1_700_000_000_000, value: 24.5 }],
+      'nodo-1': [
+        { timestampMs: 1_699_999_990_000, value: 20.0 },
+        { timestampMs: 1_700_000_000_000, value: 24.5 },
+      ],
     })),
     ...overrides,
   }
 }
 
-describe('Dashboard shell (#29)', () => {
+describe('Dashboard shell (#29) and overview (#30)', () => {
   test('renders top bar, tabs, time window selector and live indicator', async () => {
     const client = createMockClient()
     render(<App client={client} />)
@@ -103,10 +108,12 @@ describe('Dashboard shell (#29)', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: /Personalizado/ }))
-    const fromInput = screen.getByLabelText('Desde')
-    const toInput = screen.getByLabelText('Hasta')
-    fireEvent.change(fromInput, { target: { value: '2026-12-01T10:00' } })
-    fireEvent.change(toInput, { target: { value: '2026-12-01T11:00' } })
+    fireEvent.change(screen.getByLabelText('Desde'), {
+      target: { value: '2026-12-01T10:00' },
+    })
+    fireEvent.change(screen.getByLabelText('Hasta'), {
+      target: { value: '2026-12-01T11:00' },
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
 
     await waitFor(() => {
@@ -131,16 +138,42 @@ describe('Dashboard shell (#29)', () => {
 
     render(<App client={client} />)
 
-    // Fase 1 resuelta antes de que terminen las series.
     await waitFor(() => {
       expect(screen.getByText(/1 activos · 1 inactivos/)).toBeTruthy()
       expect(screen.getByTestId('load-phase').textContent).toContain('cargando series')
     })
 
-    // Fase 2 completa después.
     resolveSeries?.({ 'nodo-1': [{ timestampMs: 1_700_000_000_000, value: 30 }] })
     await waitFor(() => {
       expect(screen.getByTestId('load-phase').textContent).toContain('Series listas (1 puntos)')
     })
+  })
+
+  test('renders node cards, system summary, status log and opens detail on card click (#30)', async () => {
+    const client = createMockClient()
+    render(<App client={client} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Abrir detalle de nodo-1' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Abrir detalle de nodo-2' })).toBeTruthy()
+    })
+
+    // Resumen del sistema calculado sobre nodos activos.
+    expect(screen.getByTestId('summary-throughput').textContent).toBe('310 req/s')
+    expect(screen.getByTestId('summary-p95').textContent).toBe('12,4 ms')
+    expect(screen.getByTestId('summary-errors').textContent).toBe('0,2 %')
+    expect(screen.getByTestId('summary-bandwidth').textContent).toBe('14,5 kbps')
+
+    // Sparkline SVG presente para nodo-1 y tabla de eventos renderizada.
+    await waitFor(() => {
+      expect(screen.getByRole('img', { name: 'Serie de CPU de nodo-1' })).toBeTruthy()
+    })
+    expect(screen.getByText('Registro de eventos de estado')).toBeTruthy()
+    expect(screen.getByText('Sin latidos durante 15 s (3 latidos perdidos)')).toBeTruthy()
+
+    // Clic en tarjeta abre la vista de detalle con el nodo seleccionado.
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir detalle de nodo-1' }))
+    expect(screen.getByRole('tabpanel', { name: 'Detalle de nodo' })).toBeTruthy()
+    expect(screen.getByText('Detalle de nodo · nodo-1')).toBeTruthy()
   })
 })
