@@ -1,7 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { App } from './App'
-import type { NodeSummary, SeriesPoint, TelemetryClient } from './types/telemetry'
+import type {
+  NodeDetailData,
+  NodeSummary,
+  SeriesPoint,
+  TelemetryClient,
+} from './types/telemetry'
 
 afterEach(() => {
   cleanup()
@@ -36,6 +41,85 @@ const SAMPLE_NODES: NodeSummary[] = [
   },
 ]
 
+const SAMPLE_DETAIL: NodeDetailData = {
+  cpu: [
+    {
+      id: 'total_pct',
+      label: 'total',
+      points: [
+        { timestampMs: 1_699_999_990_000, value: 22 },
+        { timestampMs: 1_700_000_000_000, value: 24.5 },
+      ],
+    },
+  ],
+  load: [
+    {
+      id: 'load1',
+      label: '1 min',
+      points: [{ timestampMs: 1_700_000_000_000, value: 0.8 }],
+    },
+  ],
+  memory: [
+    {
+      id: 'ram_used_mb',
+      label: 'RAM utilizada',
+      points: [{ timestampMs: 1_700_000_000_000, value: 2048 }],
+    },
+  ],
+  disks: [{ mountPoint: '/', usedGb: 42.3, usedPct: 54.2 }],
+  latency: [
+    {
+      id: 'p95_ms',
+      label: 'p95',
+      points: [{ timestampMs: 1_700_000_000_000, value: 12.4 }],
+    },
+  ],
+  throughput: [
+    {
+      id: 'http1',
+      label: 'HTTP/1.1',
+      points: [{ timestampMs: 1_700_000_000_000, value: 310 }],
+    },
+  ],
+  network: [
+    {
+      id: 'rx_mbps',
+      label: 'recepción',
+      points: [{ timestampMs: 1_700_000_000_000, value: 85 }],
+    },
+  ],
+  linkUtilizationPct: 8.5,
+  errorRate: [
+    {
+      id: 'error_rate_pct',
+      label: 'tasa de errores',
+      points: [{ timestampMs: 1_700_000_000_000, value: 0.2 }],
+    },
+  ],
+  agentCpu: [
+    {
+      id: 'cpu_pct',
+      label: 'CPU agente',
+      points: [{ timestampMs: 1_700_000_000_000, value: 0.7 }],
+    },
+  ],
+  agentRam: [
+    {
+      id: 'rss_mb',
+      label: 'RAM agente',
+      points: [{ timestampMs: 1_700_000_000_000, value: 18.4 }],
+    },
+  ],
+  agentBandwidth: [
+    {
+      id: 'telemetry_kbps',
+      label: 'Telemetría',
+      points: [{ timestampMs: 1_700_000_000_000, value: 14.5 }],
+    },
+  ],
+  nodeStatus: [{ timestampMs: 1_700_000_000_000, value: 1 }],
+}
+
 function createMockClient(
   overrides: Partial<TelemetryClient> = {},
 ): TelemetryClient {
@@ -47,6 +131,7 @@ function createMockClient(
         { timestampMs: 1_700_000_000_000, value: 24.5 },
       ],
     })),
+    fetchNodeDetail: vi.fn(async () => SAMPLE_DETAIL),
     ...overrides,
   }
 }
@@ -171,9 +256,27 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     expect(screen.getByText('Registro de eventos de estado')).toBeTruthy()
     expect(screen.getByText('Sin latidos durante 15 s (3 latidos perdidos)')).toBeTruthy()
 
-    // Clic en tarjeta abre la vista de detalle con el nodo seleccionado.
+    // Clic en tarjeta abre la vista de detalle con el nodo seleccionado y sus 3 secciones (#31).
     fireEvent.click(screen.getByRole('button', { name: 'Abrir detalle de nodo-1' }))
     expect(screen.getByRole('tabpanel', { name: 'Detalle de nodo' })).toBeTruthy()
-    expect(screen.getByText('Detalle de nodo · nodo-1')).toBeTruthy()
+    expect((screen.getByLabelText('Seleccionar nodo') as HTMLSelectElement).value).toBe('nodo-1')
+
+    await waitFor(() => {
+      expect(screen.getByText('Recursos de hardware (variables 1 a 5)')).toBeTruthy()
+      expect(screen.getByText('Rendimiento de red (variables 6 a 10)')).toBeTruthy()
+      expect(screen.getByText('Overhead del agente (variables 12 a 14) y estado (11)')).toBeTruthy()
+      expect(screen.getByText('objetivo < 2 %')).toBeTruthy()
+      expect(screen.getByText('objetivo < 50 MB')).toBeTruthy()
+    })
+
+    // Cambiar de nodo en el selector vuelve a solicitar el detalle para nodo-2.
+    fireEvent.change(screen.getByLabelText('Seleccionar nodo'), { target: { value: 'nodo-2' } })
+    await waitFor(() => {
+      expect(client.fetchNodeDetail).toHaveBeenCalledWith(
+        'nodo-2',
+        { preset: '5m' },
+        expect.any(AbortSignal),
+      )
+    })
   })
 })

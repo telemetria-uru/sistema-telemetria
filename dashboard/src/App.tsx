@@ -2,11 +2,13 @@
 
 import { useEffect, useState } from 'react'
 import { defaultTelemetryClient } from './api/telemetryClient'
+import { NodeDetailView } from './components/NodeDetailView'
 import { OverviewView } from './components/OverviewView'
 import { TopBar } from './components/TopBar'
 import type {
   DashboardView,
   LiveConnectionState,
+  NodeDetailData,
   NodeStatusLogEntry,
   NodeSummary,
   SeriesPoint,
@@ -54,6 +56,8 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
   const [timeWindow, setTimeWindow] = useState<TimeWindow>({ preset: '5m' })
   const [nodes, setNodes] = useState<NodeSummary[]>([])
   const [seriesByNode, setSeriesByNode] = useState<Record<string, SeriesPoint[]>>({})
+  const [nodeDetail, setNodeDetail] = useState<NodeDetailData | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
   const [statusEvents, setStatusEvents] = useState<NodeStatusLogEntry[]>([])
   const [phase, setPhase] = useState<LoadPhase>('loading-nodes')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -101,6 +105,42 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
       controller.abort()
     }
   }, [client, timeWindow])
+
+  // Carga las 3 subdimensiones del nodo seleccionado al estar en la vista de detalle (#31).
+  useEffect(() => {
+    if (activeView !== 'detail' || !selectedNodeId || !client.fetchNodeDetail) {
+      return
+    }
+
+    const controller = new AbortController()
+    let cancelled = false
+    const fetchDetail = client.fetchNodeDetail
+
+    async function loadDetail() {
+      setDetailLoading(true)
+      try {
+        const data = await fetchDetail(selectedNodeId!, timeWindow, controller.signal)
+        if (!cancelled) {
+          setNodeDetail(data)
+        }
+      } catch {
+        if (!cancelled) {
+          setNodeDetail(null)
+        }
+      } finally {
+        if (!cancelled) {
+          setDetailLoading(false)
+        }
+      }
+    }
+
+    void loadDetail()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [activeView, selectedNodeId, timeWindow, client])
 
   const activeCount = nodes.filter((node) => node.status === 'active').length
   const inactiveCount = nodes.length - activeCount
@@ -159,15 +199,13 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         )}
 
         {activeView === 'detail' && (
-          <section className="view-panel" role="tabpanel" aria-label="Detalle de nodo">
-            <h2 className="view-panel__title">
-              Detalle de nodo{selectedNodeId ? ` · ${selectedNodeId}` : ''}
-            </h2>
-            <p className="view-panel__hint">
-              Contenedor preparado para hardware, rendimiento de red y overhead por nodo (Figura
-              4.14 · issue #31).
-            </p>
-          </section>
+          <NodeDetailView
+            nodes={nodes}
+            selectedNodeId={selectedNodeId}
+            onSelectNode={setSelectedNodeId}
+            detail={nodeDetail}
+            loading={detailLoading}
+          />
         )}
 
         {activeView === 'overhead' && (
