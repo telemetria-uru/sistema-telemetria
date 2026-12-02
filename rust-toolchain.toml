@@ -1,0 +1,4 @@
+# Versión fija para que ambos autores y el CI compilen con el mismo compilador.
+[toolchain]
+channel = "1.95.0"
+components = ["rustfmt", "clippy"]

@@ -1,0 +1,68 @@
+# Etapas 1 a 3 de la Tabla 4.6. Las etapas 4 (integración) y 5 (artefactos) se añaden en el issue #34.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: 1. Contrato
+    runs-on: ubuntu-latest
+    env:
+      BUF: npx --yes @bufbuild/buf@1.75.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: buf lint
+        run: $BUF lint
+      - name: buf breaking contra develop
+        run: |
+          # La primera vez develop no existe o no tiene contrato: no hay con qué comparar.
+          if git cat-file -e refs/remotes/origin/develop:buf.yaml 2>/dev/null; then
+            $BUF breaking --against '.git#ref=refs/remotes/origin/develop'
+          else
+            echo "::notice::develop has no contract yet, skipping buf breaking"
+          fi
+
+  rust:
+    name: 2. Agente y servidor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Instalar la versión de rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  dashboard:
+    name: 3. Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
