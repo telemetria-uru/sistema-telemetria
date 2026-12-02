@@ -10,6 +10,9 @@ x-agent-common: &agent-common
     dockerfile: deploy/Dockerfile.rust
     args:
       BIN: agente-telemetria
+  command: ["/etc/telemetry/agent.toml"]
+  environment:
+    LOG_LEVEL: ${LOG_LEVEL:-info}
   depends_on:
     ingesta-grpc:
       condition: service_started
@@ -91,17 +94,13 @@ services:
 
   agente-simulado-1:
     <<: *agent-common
-    environment:
-      NODE_ID: node-sim-1
-      SERVER_ADDR: http://ingesta-grpc:50051
-      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - ./agent-sim-1.toml:/etc/telemetry/agent.toml:ro
 
   agente-simulado-2:
     <<: *agent-common
-    environment:
-      NODE_ID: node-sim-2
-      SERVER_ADDR: http://ingesta-grpc:50051
-      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - ./agent-sim-2.toml:/etc/telemetry/agent.toml:ro
 
 networks:
   telemetry-net:
