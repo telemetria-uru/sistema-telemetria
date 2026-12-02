@@ -1,13 +1,17 @@
-//! Servicio de ingesta del servidor central (Figuras 4.6 y 4.12).
+//! Servicio de ingesta del servidor central (Figuras 4.6, 4.8 y 4.12).
 
 use std::env;
 use std::error::Error;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
 
 use server::aggregator::{Aggregator, DEFAULT_LINK_CAPACITY_BPS};
+use server::heartbeat::{DEFAULT_HEARTBEAT_TIMEOUT, HeartbeatMonitor};
 use server::influx::{InfluxConfig, InfluxWriter};
 use server::ingest::IngestService;
 use server::queue::{DEFAULT_INGEST_QUEUE_CAPACITY, IngestQueue};
+use server::registry::NodeRegistry;
 use tonic::transport::Server;
 use tracing::{debug, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -49,6 +53,17 @@ fn resolve_link_capacity_bps() -> Result<u64, Box<dyn Error>> {
     }
 }
 
+/// Resuelve el plazo de inactividad de latidos desde `HEARTBEAT_TIMEOUT_S` (15 s por defecto).
+fn resolve_heartbeat_timeout() -> Result<Duration, Box<dyn Error>> {
+    match env::var("HEARTBEAT_TIMEOUT_S") {
+        Ok(raw) => {
+            let secs: u64 = raw.parse()?;
+            Ok(Duration::from_secs(secs.max(1)))
+        }
+        Err(_) => Ok(DEFAULT_HEARTBEAT_TIMEOUT),
+    }
+}
+
 /// Espera una señal de terminación para cerrar el servidor de forma ordenada.
 async fn shutdown_signal() {
     if let Err(err) = tokio::signal::ctrl_c().await {
@@ -64,7 +79,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let addr = resolve_listen_addr()?;
     let queue_capacity = resolve_queue_capacity()?;
     let link_capacity_bps = resolve_link_capacity_bps()?;
+    let heartbeat_timeout = resolve_heartbeat_timeout()?;
+
     let (queue, receiver) = IngestQueue::new(queue_capacity);
+    let registry = Arc::new(NodeRegistry::new());
 
     let (influx_writer, influx_handle) = match InfluxConfig::from_env() {
         Some(cfg) => {
@@ -76,6 +94,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             (None, None)
         }
     };
+
+    // LiveBroadcaster (#26) recibirá estos eventos de estado en la siguiente iteración.
+    let (monitor, monitor_handle) = HeartbeatMonitor::spawn(
+        Arc::clone(&registry),
+        heartbeat_timeout,
+        influx_writer.clone(),
+        |update| {
+            debug!(node_id = %update.node_id, "node status event emitted");
+        },
+    );
 
     let aggregator = Aggregator::new(link_capacity_bps);
     let consumer = tokio::spawn(async move {
@@ -102,15 +130,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         %addr,
         queue_capacity = queue.capacity(),
         link_capacity_bps,
+        heartbeat_timeout_s = heartbeat_timeout.as_secs(),
         "starting ingesta-grpc server"
     );
 
     Server::builder()
-        .add_service(IngestService::new(queue).into_server())
+        .add_service(IngestService::new(queue, registry, Some(monitor)).into_server())
         .serve_with_shutdown(addr, shutdown_signal())
         .await?;
 
     let _ = consumer.await;
+    let _ = monitor_handle.await;
     if let Some(handle) = influx_handle {
         let _ = handle.await;
     }

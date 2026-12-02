@@ -1,5 +1,6 @@
-//! Servicio gRPC de ingesta de telemetría (Figuras 4.6 y 4.12).
+//! Servicio gRPC de ingesta de telemetría (Figuras 4.6, 4.8 y 4.12).
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use telemetry_proto::v1::telemetry_service_server::{TelemetryService, TelemetryServiceServer};
@@ -10,7 +11,9 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 use tracing::{debug, info, warn};
 
+use crate::heartbeat::HeartbeatMonitor;
 use crate::queue::{BatchEnvelope, IngestQueue};
+use crate::registry::NodeRegistry;
 
 /// Capacidad del canal de acuses por flujo activo de un agente.
 const ACK_CHANNEL_CAPACITY: usize = 64;
@@ -19,13 +22,23 @@ const ACK_CHANNEL_CAPACITY: usize = 64;
 #[derive(Debug, Clone)]
 pub struct IngestService {
     queue: IngestQueue,
+    registry: Arc<NodeRegistry>,
+    monitor: Option<HeartbeatMonitor>,
 }
 
 impl IngestService {
-    /// Crea una nueva instancia del servicio de ingesta conectada a `queue`.
+    /// Crea una nueva instancia del servicio de ingesta conectada a `queue`, `registry` y `monitor`.
     #[must_use]
-    pub fn new(queue: IngestQueue) -> Self {
-        Self { queue }
+    pub fn new(
+        queue: IngestQueue,
+        registry: Arc<NodeRegistry>,
+        monitor: Option<HeartbeatMonitor>,
+    ) -> Self {
+        Self {
+            queue,
+            registry,
+            monitor,
+        }
     }
 
     /// Envuelve el servicio en el servidor gRPC generado por tonic.
@@ -59,6 +72,7 @@ impl TelemetryService for IngestService {
     ) -> Result<Response<Self::StreamMetricsStream>, Status> {
         let mut inbound = request.into_inner();
         let queue = self.queue.clone();
+        let registry = Arc::clone(&self.registry);
         let (tx, rx) = mpsc::channel(ACK_CHANNEL_CAPACITY);
 
         tokio::spawn(async move {
@@ -79,6 +93,8 @@ impl TelemetryService for IngestService {
                         let node_id = batch.node_id.clone();
                         let agent_start_ms = batch.agent_start_ms;
                         let samples = batch.samples.len();
+
+                        registry.touch(&node_id, batch_seq);
 
                         // Si la cola está llena, este await detiene la lectura del flujo (contrapresión HTTP/2).
                         if queue.send(BatchEnvelope::new(batch)).await.is_err() {
@@ -121,6 +137,8 @@ impl TelemetryService for IngestService {
         request: Request<HeartbeatRequest>,
     ) -> Result<Response<HeartbeatResponse>, Status> {
         let hb = request.into_inner();
+        let server_time_ms = current_unix_time_ms();
+
         info!(
             node_id = %hb.node_id,
             agent_version = %hb.agent_version,
@@ -128,9 +146,16 @@ impl TelemetryService for IngestService {
             "heartbeat received"
         );
 
-        Ok(Response::new(HeartbeatResponse {
-            server_time_ms: current_unix_time_ms(),
-        }))
+        if let Some(monitor) = &self.monitor {
+            monitor
+                .reset(hb.node_id, hb.agent_version, server_time_ms)
+                .await;
+        } else {
+            self.registry
+                .record_heartbeat(&hb.node_id, &hb.agent_version, server_time_ms);
+        }
+
+        Ok(Response::new(HeartbeatResponse { server_time_ms }))
     }
 }
 
@@ -156,11 +181,12 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let incoming = TcpListenerStream::new(listener);
         let (queue, receiver) = IngestQueue::new(queue_capacity);
+        let registry = Arc::new(NodeRegistry::new());
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
         tokio::spawn(async move {
             Server::builder()
-                .add_service(IngestService::new(queue).into_server())
+                .add_service(IngestService::new(queue, registry, None).into_server())
                 .serve_with_incoming_shutdown(incoming, async {
                     let _ = shutdown_rx.await;
                 })
@@ -263,7 +289,6 @@ mod tests {
             .unwrap()
             .into_inner();
 
-        // Lote 1 llena la cola de capacidad 1 y recibe acuse de inmediato.
         batch_tx
             .send(MetricBatch {
                 node_id: "node-1".into(),
@@ -280,7 +305,6 @@ mod tests {
             .unwrap();
         assert_eq!(ack1.batch_seq, 1);
 
-        // Lote 2 queda detenido por contrapresión hasta que el consumidor drene el lote 1.
         batch_tx
             .send(MetricBatch {
                 node_id: "node-1".into(),
