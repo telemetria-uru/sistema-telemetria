@@ -1,12 +1,13 @@
-//! Servicio de ingesta del servidor central (Figura 4.6).
+//! Servicio de ingesta del servidor central (Figuras 4.6 y 4.12).
 
 use std::env;
 use std::error::Error;
 use std::net::SocketAddr;
 
 use server::ingest::IngestService;
+use server::queue::{DEFAULT_INGEST_QUEUE_CAPACITY, IngestQueue};
 use tonic::transport::Server;
-use tracing::info;
+use tracing::{debug, info};
 use tracing_subscriber::EnvFilter;
 
 /// Dirección de escucha por defecto para `TelemetryService` (puerto 50051).
@@ -24,6 +25,17 @@ fn resolve_listen_addr() -> Result<SocketAddr, Box<dyn Error>> {
     Ok(raw.parse()?)
 }
 
+/// Resuelve la capacidad de la cola acotada desde `INGEST_QUEUE_CAPACITY`.
+fn resolve_queue_capacity() -> Result<usize, Box<dyn Error>> {
+    match env::var("INGEST_QUEUE_CAPACITY") {
+        Ok(raw) => {
+            let value: usize = raw.parse()?;
+            Ok(value.max(1))
+        }
+        Err(_) => Ok(DEFAULT_INGEST_QUEUE_CAPACITY),
+    }
+}
+
 /// Espera una señal de terminación para cerrar el servidor de forma ordenada.
 async fn shutdown_signal() {
     if let Err(err) = tokio::signal::ctrl_c().await {
@@ -37,16 +49,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
     init_tracing();
 
     let addr = resolve_listen_addr()?;
+    let queue_capacity = resolve_queue_capacity()?;
+    let (queue, mut receiver) = IngestQueue::new(queue_capacity);
+
+    // Consumidor provisional hasta incorporar Aggregator en el issue #23.
+    let consumer = tokio::spawn(async move {
+        while let Some(envelope) = receiver.recv().await {
+            debug!(
+                node_id = %envelope.batch.node_id,
+                batch_seq = envelope.batch.batch_seq,
+                "dequeued metric batch"
+            );
+        }
+    });
+
     info!(
         version = env!("CARGO_PKG_VERSION"),
         %addr,
+        queue_capacity = queue.capacity(),
         "starting ingesta-grpc server"
     );
 
     Server::builder()
-        .add_service(IngestService::new().into_server())
+        .add_service(IngestService::new(queue).into_server())
         .serve_with_shutdown(addr, shutdown_signal())
         .await?;
 
+    let _ = consumer.await;
     Ok(())
 }

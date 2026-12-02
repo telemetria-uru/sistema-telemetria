@@ -1,4 +1,4 @@
-//! Servicio gRPC de ingesta de telemetría (Figura 4.6).
+//! Servicio gRPC de ingesta de telemetría (Figuras 4.6 y 4.12).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,18 +10,22 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 use tracing::{debug, info, warn};
 
+use crate::queue::{BatchEnvelope, IngestQueue};
+
 /// Capacidad del canal de acuses por flujo activo de un agente.
 const ACK_CHANNEL_CAPACITY: usize = 64;
 
 /// Implementación del servicio `TelemetryService` en `ingesta-grpc`.
-#[derive(Debug, Default, Clone)]
-pub struct IngestService;
+#[derive(Debug, Clone)]
+pub struct IngestService {
+    queue: IngestQueue,
+}
 
 impl IngestService {
-    /// Crea una nueva instancia del servicio de ingesta.
+    /// Crea una nueva instancia del servicio de ingesta conectada a `queue`.
     #[must_use]
-    pub fn new() -> Self {
-        Self
+    pub fn new(queue: IngestQueue) -> Self {
+        Self { queue }
     }
 
     /// Envuelve el servicio en el servidor gRPC generado por tonic.
@@ -40,6 +44,11 @@ fn current_unix_time_ms() -> i64 {
         })
 }
 
+/// Valida campos mínimos de un `MetricBatch` antes de encolarlo (Figura 4.12).
+fn is_valid_batch(batch: &MetricBatch) -> bool {
+    !batch.node_id.trim().is_empty()
+}
+
 #[tonic::async_trait]
 impl TelemetryService for IngestService {
     type StreamMetricsStream = ReceiverStream<Result<BatchAck, Status>>;
@@ -49,6 +58,7 @@ impl TelemetryService for IngestService {
         request: Request<Streaming<MetricBatch>>,
     ) -> Result<Response<Self::StreamMetricsStream>, Status> {
         let mut inbound = request.into_inner();
+        let queue = self.queue.clone();
         let (tx, rx) = mpsc::channel(ACK_CHANNEL_CAPACITY);
 
         tokio::spawn(async move {
@@ -57,15 +67,37 @@ impl TelemetryService for IngestService {
             while let Some(item) = inbound.next().await {
                 match item {
                     Ok(batch) => {
+                        if !is_valid_batch(&batch) {
+                            warn!(
+                                batch_seq = batch.batch_seq,
+                                "dropping invalid metric batch with empty node_id"
+                            );
+                            continue;
+                        }
+
                         let batch_seq = batch.batch_seq;
+                        let node_id = batch.node_id.clone();
+                        let agent_start_ms = batch.agent_start_ms;
+                        let samples = batch.samples.len();
+
+                        // Si la cola está llena, este await detiene la lectura del flujo (contrapresión HTTP/2).
+                        if queue.send(BatchEnvelope::new(batch)).await.is_err() {
+                            warn!(%node_id, batch_seq, "ingest queue closed, terminating stream");
+                            let _ = tx
+                                .send(Err(Status::unavailable("ingest queue closed")))
+                                .await;
+                            break;
+                        }
+
                         info!(
-                            node_id = %batch.node_id,
+                            %node_id,
                             batch_seq,
-                            agent_start_ms = batch.agent_start_ms,
-                            samples = batch.samples.len(),
-                            "metric batch received"
+                            agent_start_ms,
+                            samples,
+                            "metric batch enqueued"
                         );
 
+                        // El acuse se responde al encolar, sin esperar procesamiento ni InfluxDB.
                         if tx.send(Ok(BatchAck { batch_seq })).await.is_err() {
                             debug!(batch_seq, "client closed ack stream before receiving ack");
                             break;
@@ -105,24 +137,30 @@ impl TelemetryService for IngestService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::queue::IngestQueueReceiver;
     use std::net::SocketAddr;
+    use std::time::Duration;
     use telemetry_proto::v1::MetricSample;
     use telemetry_proto::v1::telemetry_service_client::TelemetryServiceClient;
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
+    use tokio::time::timeout;
     use tokio_stream::wrappers::TcpListenerStream;
     use tonic::transport::Server;
 
-    // Levanta un servidor gRPC efímero en localhost para pruebas de extremo a extremo.
-    async fn spawn_test_server() -> (SocketAddr, oneshot::Sender<()>) {
+    // Levanta un servidor gRPC efímero en localhost con una cola de capacidad configurable.
+    async fn spawn_test_server(
+        queue_capacity: usize,
+    ) -> (SocketAddr, IngestQueueReceiver, oneshot::Sender<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let incoming = TcpListenerStream::new(listener);
+        let (queue, receiver) = IngestQueue::new(queue_capacity);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
         tokio::spawn(async move {
             Server::builder()
-                .add_service(IngestService::new().into_server())
+                .add_service(IngestService::new(queue).into_server())
                 .serve_with_incoming_shutdown(incoming, async {
                     let _ = shutdown_rx.await;
                 })
@@ -130,12 +168,12 @@ mod tests {
                 .unwrap();
         });
 
-        (addr, shutdown_tx)
+        (addr, receiver, shutdown_tx)
     }
 
     #[tokio::test]
-    async fn stream_metrics_acknowledges_each_batch_in_order() {
-        let (addr, shutdown_tx) = spawn_test_server().await;
+    async fn stream_metrics_enqueues_and_acknowledges_each_batch_in_order() {
+        let (addr, mut queue_rx, shutdown_tx) = spawn_test_server(8).await;
         let endpoint = format!("http://{addr}");
         let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
 
@@ -172,12 +210,111 @@ mod tests {
         }
 
         assert_eq!(acked_seqs, vec![1, 2, 3]);
+        assert_eq!(queue_rx.recv().await.unwrap().batch.batch_seq, 1);
+        assert_eq!(queue_rx.recv().await.unwrap().batch.batch_seq, 2);
+        assert_eq!(queue_rx.recv().await.unwrap().batch.batch_seq, 3);
+        let _ = shutdown_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn stream_metrics_drops_invalid_batch_with_empty_node_id() {
+        let (addr, mut queue_rx, shutdown_tx) = spawn_test_server(4).await;
+        let endpoint = format!("http://{addr}");
+        let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
+
+        let batches = vec![
+            MetricBatch {
+                node_id: "   ".into(),
+                batch_seq: 1,
+                agent_start_ms: 1_700_000_000_000,
+                samples: vec![],
+            },
+            MetricBatch {
+                node_id: "node-1".into(),
+                batch_seq: 2,
+                agent_start_ms: 1_700_000_000_000,
+                samples: vec![],
+            },
+        ];
+
+        let mut ack_stream = client
+            .stream_metrics(tokio_stream::iter(batches))
+            .await
+            .unwrap()
+            .into_inner();
+
+        let ack = ack_stream.next().await.unwrap().unwrap();
+        assert_eq!(ack.batch_seq, 2);
+        assert!(ack_stream.next().await.is_none());
+        assert_eq!(queue_rx.recv().await.unwrap().batch.batch_seq, 2);
+        let _ = shutdown_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn stream_metrics_pauses_acks_under_queue_backpressure() {
+        let (addr, mut queue_rx, shutdown_tx) = spawn_test_server(1).await;
+        let endpoint = format!("http://{addr}");
+        let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
+
+        let (batch_tx, batch_rx) = mpsc::channel(4);
+        let mut ack_stream = client
+            .stream_metrics(ReceiverStream::new(batch_rx))
+            .await
+            .unwrap()
+            .into_inner();
+
+        // Lote 1 llena la cola de capacidad 1 y recibe acuse de inmediato.
+        batch_tx
+            .send(MetricBatch {
+                node_id: "node-1".into(),
+                batch_seq: 1,
+                agent_start_ms: 1_700_000_000_000,
+                samples: vec![],
+            })
+            .await
+            .unwrap();
+        let ack1 = timeout(Duration::from_secs(1), ack_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack1.batch_seq, 1);
+
+        // Lote 2 queda detenido por contrapresión hasta que el consumidor drene el lote 1.
+        batch_tx
+            .send(MetricBatch {
+                node_id: "node-1".into(),
+                batch_seq: 2,
+                agent_start_ms: 1_700_000_000_000,
+                samples: vec![],
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            timeout(Duration::from_millis(80), ack_stream.next())
+                .await
+                .is_err(),
+            "second batch should not be acknowledged while queue is full"
+        );
+
+        assert_eq!(queue_rx.recv().await.unwrap().batch.batch_seq, 1);
+
+        let ack2 = timeout(Duration::from_secs(1), ack_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack2.batch_seq, 2);
+        assert_eq!(queue_rx.recv().await.unwrap().batch.batch_seq, 2);
+
+        drop(batch_tx);
         let _ = shutdown_tx.send(());
     }
 
     #[tokio::test]
     async fn heartbeat_returns_server_timestamp() {
-        let (addr, shutdown_tx) = spawn_test_server().await;
+        let (addr, _queue_rx, shutdown_tx) = spawn_test_server(4).await;
         let endpoint = format!("http://{addr}");
         let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
 
