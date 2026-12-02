@@ -49,7 +49,7 @@ jobs:
       # Las pruebas del interceptor capturan tráfico real: necesitan CAP_NET_RAW.
       - run: cargo test --workspace --locked
         env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
 
   dashboard:
     name: 3. Dashboard
