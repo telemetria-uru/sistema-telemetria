@@ -1,0 +1,483 @@
+//! Endpoints REST de `api-consulta` (Figura 4.6, issue #27).
+//!
+//! Expone `GET /api/nodes`, `GET /api/nodes/{id}/metrics` y `GET /api/overhead` en el puerto 8080.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use anyhow::Result;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::flux::{
+    FluxQueryClient, FluxRow, build_node_metrics_query, build_nodes_query, build_overhead_query,
+};
+
+/// Abstracción de consultas Flux para desacoplar los controladores HTTP de InfluxDB en pruebas.
+pub trait MetricsStore: Send + Sync {
+    fn query_flux<'a>(
+        &'a self,
+        flux: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FluxRow>>> + Send + 'a>>;
+
+    fn bucket(&self) -> &str;
+}
+
+impl MetricsStore for FluxQueryClient {
+    fn query_flux<'a>(
+        &'a self,
+        flux: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FluxRow>>> + Send + 'a>> {
+        Box::pin(async move { self.query(flux).await })
+    }
+
+    fn bucket(&self) -> &str {
+        FluxQueryClient::bucket(self)
+    }
+}
+
+#[derive(Clone)]
+struct ApiState {
+    store: Option<Arc<dyn MetricsStore>>,
+}
+
+/// Respuesta de `GET /api/nodes` alineada con el contrato del dashboard (#29 y #30).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeSummaryResponse {
+    pub node_id: String,
+    pub status: String,
+    pub last_heartbeat_ms: i64,
+    pub agent_version: String,
+    pub cpu_pct: f64,
+    pub ram_used_mb: f64,
+    pub ram_used_pct: f64,
+    pub throughput_rps: f64,
+    pub p95_latency_ms: Option<f64>,
+    pub error_rate_pct: f64,
+}
+
+/// Punto individual devuelto por `GET /api/nodes/{id}/metrics`.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricPointResponse {
+    pub time: String,
+    pub measurement: String,
+    pub field: String,
+    pub value: f64,
+    pub tags: BTreeMap<String, String>,
+}
+
+/// Resumen de overhead por nodo devuelto por `GET /api/overhead` (Figura 4.15).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeOverheadResponse {
+    pub node_id: String,
+    pub cpu_mean_pct: f64,
+    pub cpu_p95_pct: f64,
+    pub ram_mean_mb: f64,
+    pub ram_p95_mb: f64,
+    pub telemetry_mean_kbps: f64,
+    pub telemetry_p95_kbps: f64,
+    pub samples: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NodeMetricsQuery {
+    #[serde(default = "default_var")]
+    pub var: String,
+    #[serde(default = "default_from")]
+    pub from: String,
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OverheadQuery {
+    #[serde(default = "default_from")]
+    pub from: String,
+    pub to: Option<String>,
+}
+
+fn default_var() -> String {
+    "cpu".to_owned()
+}
+
+fn default_from() -> String {
+    "-1h".to_owned()
+}
+
+/// Construye el `Router` REST de `api-consulta` (Figura 4.6).
+pub fn build_router(store: Option<Arc<dyn MetricsStore>>) -> Router {
+    let state = ApiState { store };
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/api/nodes", get(nodes_handler))
+        .route("/api/nodes/{id}/metrics", get(node_metrics_handler))
+        .route("/api/overhead", get(overhead_handler))
+        .with_state(state)
+}
+
+async fn health_handler() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok" }))
+}
+
+async fn nodes_handler(State(state): State<ApiState>) -> Response {
+    let Some(store) = &state.store else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "influxdb is not configured",
+        );
+    };
+
+    let flux = build_nodes_query(store.bucket());
+    match store.query_flux(&flux).await {
+        Ok(rows) => Json(aggregate_node_summaries(&rows)).into_response(),
+        Err(err) => error_response(
+            StatusCode::BAD_GATEWAY,
+            &format!("failed to query nodes: {err}"),
+        ),
+    }
+}
+
+async fn node_metrics_handler(
+    State(state): State<ApiState>,
+    Path(node_id): Path<String>,
+    Query(params): Query<NodeMetricsQuery>,
+) -> Response {
+    let Some(store) = &state.store else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "influxdb is not configured",
+        );
+    };
+
+    let flux = match build_node_metrics_query(
+        store.bucket(),
+        &node_id,
+        &params.var,
+        &params.from,
+        params.to.as_deref(),
+    ) {
+        Ok(query) => query,
+        Err(err) => return error_response(StatusCode::BAD_REQUEST, &err.to_string()),
+    };
+
+    match store.query_flux(&flux).await {
+        Ok(rows) => {
+            let points: Vec<MetricPointResponse> = rows
+                .into_iter()
+                .filter_map(|row| {
+                    let value = row.value.parse::<f64>().ok()?;
+                    let tags = row.tags.into_iter().collect();
+                    Some(MetricPointResponse {
+                        time: row.time,
+                        measurement: row.measurement,
+                        field: row.field,
+                        value,
+                        tags,
+                    })
+                })
+                .collect();
+            Json(points).into_response()
+        }
+        Err(err) => error_response(
+            StatusCode::BAD_GATEWAY,
+            &format!("failed to query node metrics: {err}"),
+        ),
+    }
+}
+
+async fn overhead_handler(
+    State(state): State<ApiState>,
+    Query(params): Query<OverheadQuery>,
+) -> Response {
+    let Some(store) = &state.store else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "influxdb is not configured",
+        );
+    };
+
+    let flux = match build_overhead_query(store.bucket(), &params.from, params.to.as_deref()) {
+        Ok(query) => query,
+        Err(err) => return error_response(StatusCode::BAD_REQUEST, &err.to_string()),
+    };
+
+    match store.query_flux(&flux).await {
+        Ok(rows) => Json(aggregate_overhead(&rows)).into_response(),
+        Err(err) => error_response(
+            StatusCode::BAD_GATEWAY,
+            &format!("failed to query overhead: {err}"),
+        ),
+    }
+}
+
+fn error_response(status: StatusCode, message: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
+}
+
+fn aggregate_node_summaries(rows: &[FluxRow]) -> Vec<NodeSummaryResponse> {
+    let mut by_node: BTreeMap<String, NodeSummaryResponse> = BTreeMap::new();
+
+    for row in rows {
+        let Some(node_id) = row.tags.get("node_id") else {
+            continue;
+        };
+        let entry = by_node
+            .entry(node_id.clone())
+            .or_insert_with(|| NodeSummaryResponse {
+                node_id: node_id.clone(),
+                status: "inactive".to_owned(),
+                last_heartbeat_ms: 0,
+                agent_version: String::new(),
+                cpu_pct: 0.0,
+                ram_used_mb: 0.0,
+                ram_used_pct: 0.0,
+                throughput_rps: 0.0,
+                p95_latency_ms: None,
+                error_rate_pct: 0.0,
+            });
+
+        match (row.measurement.as_str(), row.field.as_str()) {
+            ("node_status", "active") => {
+                if row.value == "1" {
+                    entry.status = "active".to_owned();
+                } else {
+                    entry.status = "inactive".to_owned();
+                }
+            }
+            ("node_status", "agent_version") => {
+                entry.agent_version.clone_from(&row.value);
+            }
+            ("cpu", "total_pct") => {
+                if let Ok(v) = row.value.parse::<f64>() {
+                    entry.cpu_pct = v;
+                }
+            }
+            ("memory", "ram_used_mb") => {
+                if let Ok(v) = row.value.parse::<f64>() {
+                    entry.ram_used_mb = v;
+                }
+            }
+            ("memory", "ram_used_pct") => {
+                if let Ok(v) = row.value.parse::<f64>() {
+                    entry.ram_used_pct = v;
+                }
+            }
+            ("requests", "throughput_rps") => {
+                if let Ok(v) = row.value.parse::<f64>() {
+                    entry.throughput_rps += v;
+                }
+            }
+            ("requests", "p95_ms") => {
+                if let Ok(v) = row.value.parse::<f64>() {
+                    entry.p95_latency_ms = Some(entry.p95_latency_ms.map_or(v, |prev| prev.max(v)));
+                }
+            }
+            ("requests", "error_rate_pct") => {
+                if let Ok(v) = row.value.parse::<f64>() {
+                    entry.error_rate_pct = entry.error_rate_pct.max(v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    by_node.into_values().collect()
+}
+
+fn aggregate_overhead(rows: &[FluxRow]) -> Vec<NodeOverheadResponse> {
+    #[derive(Default)]
+    struct Acc {
+        cpu: Vec<f64>,
+        ram: Vec<f64>,
+        bw: Vec<f64>,
+    }
+
+    let mut by_node: BTreeMap<String, Acc> = BTreeMap::new();
+
+    for row in rows {
+        let Some(node_id) = row.tags.get("node_id") else {
+            continue;
+        };
+        let Ok(value) = row.value.parse::<f64>() else {
+            continue;
+        };
+        let acc = by_node.entry(node_id.clone()).or_default();
+        match row.field.as_str() {
+            "cpu_pct" => acc.cpu.push(value),
+            "rss_mb" => acc.ram.push(value),
+            "telemetry_kbps" => acc.bw.push(value),
+            _ => {}
+        }
+    }
+
+    by_node
+        .into_iter()
+        .map(|(node_id, mut acc)| {
+            let samples = acc.cpu.len().max(acc.ram.len()).max(acc.bw.len());
+            NodeOverheadResponse {
+                node_id,
+                cpu_mean_pct: mean(&acc.cpu),
+                cpu_p95_pct: p95(&mut acc.cpu),
+                ram_mean_mb: mean(&acc.ram),
+                ram_p95_mb: p95(&mut acc.ram),
+                telemetry_mean_kbps: mean(&acc.bw),
+                telemetry_p95_kbps: p95(&mut acc.bw),
+                samples,
+            }
+        })
+        .collect()
+}
+
+fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    {
+        values.iter().sum::<f64>() / values.len() as f64
+    }
+}
+
+fn p95(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(f64::total_cmp);
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    let idx = (((values.len() as f64) * 0.95).ceil() as usize)
+        .saturating_sub(1)
+        .min(values.len() - 1);
+    values[idx]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use http::Request;
+    use http_body_util::BodyExt;
+    use std::collections::HashMap;
+    use tower::ServiceExt;
+
+    struct FakeStore {
+        rows: Vec<FluxRow>,
+    }
+
+    impl MetricsStore for FakeStore {
+        fn query_flux<'a>(
+            &'a self,
+            _flux: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<FluxRow>>> + Send + 'a>> {
+            let rows = self.rows.clone();
+            Box::pin(async move { Ok(rows) })
+        }
+
+        fn bucket(&self) -> &str {
+            "telemetry"
+        }
+    }
+
+    fn row(measurement: &str, field: &str, value: &str, node_id: &str) -> FluxRow {
+        let mut tags = HashMap::new();
+        tags.insert("node_id".to_owned(), node_id.to_owned());
+        FluxRow {
+            time: "2026-12-02T12:00:00Z".to_owned(),
+            measurement: measurement.to_owned(),
+            field: field.to_owned(),
+            value: value.to_owned(),
+            tags,
+        }
+    }
+
+    #[tokio::test]
+    async fn get_nodes_returns_aggregated_node_summaries() {
+        let store = Arc::new(FakeStore {
+            rows: vec![
+                row("node_status", "active", "1", "nodo-1"),
+                row("node_status", "agent_version", "0.1.0", "nodo-1"),
+                row("cpu", "total_pct", "31.5", "nodo-1"),
+                row("memory", "ram_used_mb", "1024", "nodo-1"),
+                row("memory", "ram_used_pct", "50", "nodo-1"),
+            ],
+        });
+
+        let app = build_router(Some(store));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/nodes")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json[0]["nodeId"], "nodo-1");
+        assert_eq!(json[0]["status"], "active");
+        assert_eq!(json[0]["cpuPct"], 31.5);
+    }
+
+    #[tokio::test]
+    async fn get_node_metrics_rejects_invalid_measurement_with_400() {
+        let store = Arc::new(FakeStore { rows: vec![] });
+        let app = build_router(Some(store));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/nodes/nodo-1/metrics?var=invalid&from=-5m")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn get_overhead_returns_mean_and_p95_per_node() {
+        let store = Arc::new(FakeStore {
+            rows: vec![
+                row("agent_overhead", "cpu_pct", "0.5", "nodo-1"),
+                row("agent_overhead", "cpu_pct", "1.5", "nodo-1"),
+                row("agent_overhead", "rss_mb", "20.0", "nodo-1"),
+                row("agent_overhead", "telemetry_kbps", "12.0", "nodo-1"),
+            ],
+        });
+
+        let app = build_router(Some(store));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overhead?from=-1h")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json[0]["nodeId"], "nodo-1");
+        assert_eq!(json[0]["cpuMeanPct"], 1.0);
+        assert_eq!(json[0]["cpuP95Pct"], 1.5);
+        assert_eq!(json[0]["samples"], 2);
+    }
+}
