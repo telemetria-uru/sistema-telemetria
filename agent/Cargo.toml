@@ -1,0 +1,16 @@
+[package]
+name = "agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+telemetry-proto.workspace = true
+
+[[bin]]
+name = "agente-telemetria"
+path = "src/main.rs"
