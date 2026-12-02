@@ -2,6 +2,7 @@
 
 pub mod buffer;
 pub mod client;
+pub mod collectors;
 pub mod config;
 pub mod scheduler;
 
@@ -40,8 +41,9 @@ impl Agent {
             self.config.buffer_capacity,
         ));
         let tx_bytes = Arc::new(AtomicU64::new(0));
+        let collectors = collectors::all(&self.config, tx_bytes.clone())?;
         let client = TelemetryClient::new(&self.config, buffer.clone(), tx_bytes)?.run();
-        let scheduler = Scheduler::new(buffer.clone()).run();
+        let scheduler = Scheduler::new(collectors, buffer.clone()).run();
         tokio::pin!(client);
 
         tokio::select! {
