@@ -49,17 +49,22 @@ fn readings_match_known_loads() {
 
     // Memoria: reservar y tocar 64 MiB se refleja en la RAM del nodo y en la residente del proceso.
     let mut memory = MemoryCollector::default();
-    let before = collect(&mut memory).memory.unwrap();
-    let rss_before = collect(&mut own).agent.unwrap().rss_bytes;
-    let block = std::hint::black_box(vec![1u8; 64 << 20]);
-    let after = collect(&mut memory).memory.unwrap();
-    let rss = collect(&mut own).agent.unwrap().rss_bytes - rss_before;
-    drop(block);
-    assert!((60 << 20..70 << 20).contains(&rss), "rss grew {rss} bytes");
-    let grown = after.ram_used_bytes as i64 - before.ram_used_bytes as i64;
-    // Margen amplio: otros procesos del nodo también reservan y liberan.
-    assert!(grown > 16 << 20, "used memory grew {grown} bytes");
-    assert!(before.swap_total_bytes.is_some() && after.swap_total_bytes.is_none());
+    let first = collect(&mut memory).memory.unwrap();
+    // La RAM usada es de todo el nodo: si otro proceso libera memoria justo a la vez, se repite la medida.
+    let grown = (0..5).any(|_| {
+        let before = collect(&mut memory).memory.unwrap().ram_used_bytes;
+        let rss_before = collect(&mut own).agent.unwrap().rss_bytes;
+        let block = std::hint::black_box(vec![1u8; 64 << 20]);
+        let after = collect(&mut memory).memory.unwrap().ram_used_bytes;
+        let rss = collect(&mut own).agent.unwrap().rss_bytes - rss_before;
+        drop(block);
+        assert!((60 << 20..70 << 20).contains(&rss), "rss grew {rss} bytes");
+        std::thread::sleep(Duration::from_millis(200));
+        (48 << 20..80 << 20).contains(&after.saturating_sub(before))
+    });
+    assert!(grown, "used memory never reflected the 64 MiB block");
+    let second = collect(&mut memory).memory.unwrap();
+    assert!(first.swap_total_bytes.is_some() && second.swap_total_bytes.is_none());
 
     // Red: 20 MiB por loopback; el sobrante son las cabeceras TCP/IP.
     const SENT: usize = 20 << 20;
