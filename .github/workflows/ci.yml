@@ -77,11 +77,14 @@ jobs:
     if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - name: Preparar entorno local de integración
         run: cp .env.example .env
       - name: Levantar servicios con Docker Compose
         run: docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
-      - name: Prueba de humo sobre api-consulta e ingesta-grpc
+      - name: Prueba de humo sobre api-consulta, dashboard e ingesta-grpc
         run: |
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:8080/health | grep -q '"ok"'; then
@@ -90,6 +93,7 @@ jobs:
             sleep 2
           done
           curl -fsS http://localhost:8080/health
+          curl -fsS http://localhost:3000/ >/dev/null
           for i in $(seq 1 15); do
             NODES=$(curl -fsS http://localhost:8080/api/nodes)
             if echo "$NODES" | grep -q 'node-sim-1' && echo "$NODES" | grep -q 'node-sim-2'; then
@@ -100,6 +104,29 @@ jobs:
           done
           echo "Timed out waiting for simulated agents to register in InfluxDB"
           exit 1
+      - name: Prueba de humo sobre canal en vivo (/ws/live)
+        run: |
+          node -e '
+            const ws = new WebSocket("ws://localhost:8080/ws/live");
+            const timer = setTimeout(() => {
+              console.error("Timed out waiting for live WebSocket message");
+              process.exit(1);
+            }, 20000);
+            ws.addEventListener("message", (event) => {
+              const payload = JSON.parse(String(event.data));
+              if (payload && typeof payload.nodeId === "string" && (payload.metrics || payload.statusEvent)) {
+                console.log("Live WebSocket update verified:", payload.nodeId);
+                clearTimeout(timer);
+                ws.close();
+                process.exit(0);
+              }
+            });
+            ws.addEventListener("error", (err) => {
+              console.error("WebSocket error:", err);
+              clearTimeout(timer);
+              process.exit(1);
+            });
+          '
       - name: Volcar logs en caso de fallo
         if: failure()
         run: docker compose --env-file .env -f deploy/docker-compose.yml logs --no-color
@@ -127,5 +154,5 @@ jobs:
         with:
           name: agente-telemetria-linux-x86_64-musl
           path: target/x86_64-unknown-linux-musl/release/agente-telemetria
-      - name: Construir imágenes Docker del entorno
-        run: docker compose --env-file .env.example -f deploy/docker-compose.yml build
+      - name: Construir imágenes Docker del servidor y dashboard
+        run: docker compose --env-file .env.example -f deploy/docker-compose.yml build ingesta-grpc api-consulta dashboard
