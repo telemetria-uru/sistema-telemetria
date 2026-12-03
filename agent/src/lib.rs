@@ -2,10 +2,12 @@
 
 pub mod buffer;
 pub mod client;
+pub mod collectors;
 pub mod config;
+pub mod interceptor;
 pub mod scheduler;
 
-use std::future::Future;
+use std::future::{Future, pending};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,6 +19,7 @@ use tracing::{info, warn};
 use buffer::BatchBuffer;
 use client::TelemetryClient;
 use config::AgentConfig;
+use interceptor::RequestInterceptor;
 use scheduler::Scheduler;
 
 /// Margen para entregar los lotes pendientes al detener el agente.
@@ -40,15 +43,32 @@ impl Agent {
             self.config.buffer_capacity,
         ));
         let tx_bytes = Arc::new(AtomicU64::new(0));
+        let mut collectors = collectors::all(&self.config, tx_bytes.clone())?;
+        let mut interceptor = match self.config.service_ports.as_slice() {
+            [] => None,
+            ports => Some(RequestInterceptor::start(&self.config.iface, ports)?),
+        };
+        if let Some(interceptor) = &interceptor {
+            collectors.push(Box::new(interceptor.collector()));
+        }
         let client = TelemetryClient::new(&self.config, buffer.clone(), tx_bytes)?.run();
-        let scheduler = Scheduler::new(buffer.clone()).run();
+        let scheduler = Scheduler::new(collectors, buffer.clone()).run();
         tokio::pin!(client);
 
-        tokio::select! {
-            () = &mut client => {}
-            () = scheduler => {}
-            () = shutdown => {}
-        }
+        let capture_failed = async {
+            match &mut interceptor {
+                Some(interceptor) => interceptor.failed().await,
+                None => pending().await,
+            }
+        };
+
+        // Sin captura los contadores quedarían en cero como si no hubiera tráfico: el agente se detiene.
+        let result = tokio::select! {
+            () = &mut client => Ok(()),
+            () = scheduler => Ok(()),
+            () = shutdown => Ok(()),
+            error = capture_failed => Err(error),
+        };
 
         info!("stopping, delivering pending batches");
         buffer.flush();
@@ -62,7 +82,7 @@ impl Agent {
                 "stopped with undelivered batches"
             );
         }
-        Ok(())
+        result
     }
 }
 

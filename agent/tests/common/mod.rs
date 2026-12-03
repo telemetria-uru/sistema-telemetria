@@ -26,6 +26,10 @@ pub struct Recorded {
     pub withhold_acks: AtomicBool,
     /// No envía los encabezados de respuesta hasta recibir el primer lote.
     pub late_headers: AtomicBool,
+    /// Rechaza uno de cada N latidos con UNAVAILABLE; 0: ninguno.
+    pub reject_one_in: AtomicU64,
+    /// Demora de cada respuesta a un latido.
+    pub delay_ms: AtomicU64,
 }
 
 impl Recorded {
@@ -91,7 +95,19 @@ impl TelemetryService for Service {
         &self,
         request: Request<HeartbeatRequest>,
     ) -> Result<Response<HeartbeatResponse>, Status> {
-        self.0.heartbeats.lock().unwrap().push(request.into_inner());
+        tokio::time::sleep(Duration::from_millis(
+            self.0.delay_ms.load(Ordering::SeqCst),
+        ))
+        .await;
+        let count = {
+            let mut heartbeats = self.0.heartbeats.lock().unwrap();
+            heartbeats.push(request.into_inner());
+            heartbeats.len() as u64
+        };
+        let one_in = self.0.reject_one_in.load(Ordering::SeqCst);
+        if one_in > 0 && count.is_multiple_of(one_in) {
+            return Err(Status::unavailable("injected failure"));
+        }
         Ok(Response::new(HeartbeatResponse {
             server_time_ms: agent::now_ms(),
         }))
