@@ -1,0 +1,26 @@
+# Direcciones que publica el túnel de Cloudflare (`lab.sh publish`). Lo que no está aquí no sale a internet.
+# `access` hace que cloudflared rechace toda petición que no haya pasado por el inicio de sesión de Cloudflare Access.
+# Los correos autorizados están en Cloudflare, no en el repositorio.
+tunnel: 43e16a63-d007-43e0-b407-8993e9ceca16
+ingress:
+  - hostname: panel.telemetria-uru.tech
+    service: http://localhost:3000
+    originRequest:
+      access:
+        required: true
+        teamName: cold-mode-e9dd
+        audTag: [b5895283fbb85f4dff509bbe912ff29f94e67439d0bf9bbaf641fe6ea40357e9]
+  # BEGIN gacetin: `lab.sh publish panel` quita este bloque
+  # Los fallos de prueba se provocan solo desde la red privada.
+  - hostname: gacetin.telemetria-uru.tech
+    path: (?i)^/+admin
+    service: http_status:404
+  - hostname: gacetin.telemetria-uru.tech
+    service: http://10.20.0.11:4321
+    originRequest:
+      access:
+        required: true
+        teamName: cold-mode-e9dd
+        audTag: [6f191970224e1ed4bfa573b06d45a18af9c4d3fe4cf208d3b9801c2cf36522f5]
+  # END gacetin
+  - service: http_status:404
