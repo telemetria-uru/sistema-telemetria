@@ -8,6 +8,9 @@ repo=$(cd "$here/../.." && pwd)
 stack=telemetria-lab
 key=$HOME/.ssh/telemetria-lab
 server_ip=10.20.0.10
+tunnel_token=$HOME/.ssh/telemetria-tunnel.token
+cloudflared_version=2026.12.0
+cloudflared_sha256=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
 
 usage() {
   cat >&2 <<'TXT'
@@ -18,6 +21,7 @@ usage: lab.sh <command>
   extend <hours>                   postpone the automatic stop, counting from now
   ssh <name> [command...]          open a shell (servidor, nodo-1 ... nodo-5)
   tunnel                           dashboard on http://localhost:3000, InfluxDB on 8086
+  publish panel|all|off        open panel. (and gacetin.) telemetria-uru.tech to authorized emails, or close both
   deploy-server <git-ref>          build and start InfluxDB, the server and the dashboard
   deploy-node <name> <agent> [ports]  install the agent binary; ports: service ports, e.g. 8080,50052
   delete                           delete everything, including the measured data
@@ -211,6 +215,58 @@ sha256sum /usr/local/bin/agente-telemetria
 REMOTE
 }
 
+# Acceso desde internet: el servidor abre una conexión de salida hacia Cloudflare, sin puertos de entrada.
+publish() {
+  local mode=${1:-}
+  case $mode in
+    off)
+      remote servidor 'sudo systemctl stop telemetria-tunnel 2>/dev/null || true
+        ! systemctl is-active --quiet telemetria-tunnel' </dev/null || die "the tunnel is still running"
+      echo "closed: nobody can reach the lab from the internet"
+      return ;;
+    panel | all) ;;
+    *) usage ;;
+  esac
+  [[ -s $tunnel_token ]] || die "missing $tunnel_token (see README.md)"
+  # La clave va por la entrada estándar: no aparece en la lista de procesos.
+  remote servidor 'umask 077 && cat > tunnel.token' < "$tunnel_token"
+  if [[ $mode == all ]]; then cat "$here/tunnel.yml"; else sed '/# BEGIN gacetin/,/# END gacetin/d' "$here/tunnel.yml"; fi |
+    remote servidor 'cat > tunnel.yml'
+  remote servidor 'bash -s' "$cloudflared_version" "$cloudflared_sha256" <<'REMOTE'
+set -euo pipefail
+version=$1 sha256=$2 bin=/usr/local/bin/cloudflared
+if ! echo "$sha256  $bin" | sha256sum --check --status 2>/dev/null; then
+  curl -fsSL -o cloudflared.new "https://github.com/cloudflare/cloudflared/releases/download/$version/cloudflared-linux-amd64"
+  echo "$sha256  cloudflared.new" | sha256sum --check --quiet
+  sudo install -m 755 cloudflared.new "$bin" && rm cloudflared.new
+fi
+sudo install -m 600 -o root tunnel.token /etc/telemetria-tunnel.token && rm tunnel.token
+sudo install -m 644 -o root tunnel.yml /etc/telemetria-tunnel.yml && rm tunnel.yml
+# Sin [Install]: al reiniciar la máquina el acceso queda cerrado hasta el próximo `publish`.
+sudo tee /etc/systemd/system/telemetria-tunnel.service >/dev/null <<UNIT
+[Unit]
+Description=Cloudflare tunnel for the lab
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=notify
+ExecStart=$bin --no-autoupdate --config /etc/telemetria-tunnel.yml tunnel run --token-file %d/token
+LoadCredential=token:/etc/telemetria-tunnel.token
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+Restart=on-failure
+RestartSec=5
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl restart telemetria-tunnel
+systemctl is-active telemetria-tunnel
+REMOTE
+  echo "open: https://panel.telemetria-uru.tech"
+  if [[ $mode == all ]]; then echo "open: https://gacetin.telemetria-uru.tech"; fi
+}
+
 delete() {
   confirm "Delete every machine, disk and measurement of the lab?"
   aws cloudformation delete-stack --stack-name "$stack"
@@ -229,6 +285,7 @@ case $command in
   extend) extend "$@" ;;
   ssh) [[ $# -gt 0 ]] || usage; remote "$@" ;;
   tunnel) remote servidor -N -L 3000:localhost:3000 -L 8086:localhost:8086 ;;
+  publish) publish "$@" ;;
   deploy-server) deploy_server "$@" ;;
   deploy-node) deploy_node "$@" ;;
   delete) delete ;;

@@ -21,6 +21,7 @@ AWS CLI 2, `ssh` y una sesión iniciada: `aws login --profile telemetria --regio
 ./lab.sh deploy-server origin/develop
 ./lab.sh deploy-node nodo-5 ruta/agente-telemetria 8080
 ./lab.sh tunnel             # dashboard en http://localhost:3000
+./lab.sh publish all        # panel. y gacetin.telemetria-uru.tech para los correos autorizados
 ./lab.sh status             # máquinas y crédito restante
 ./lab.sh stop               # al terminar la jornada
 ./lab.sh start
@@ -53,8 +54,26 @@ Los nodos t3 usan créditos de CPU en modo `unlimited`: con carga alta sostenida
 - Las claves de InfluxDB se generan en el servidor (`~/lab.env`) y no salen de él.
 - El agente corre sin root, con `CAP_NET_RAW` como único permiso extra y solo si observa puertos.
 
+## Acceso desde internet
+
+`./lab.sh publish` conecta el servidor con Cloudflare mediante un túnel de salida. Cloudflare Access pide el correo y
+envía un código; solo entran los correos autorizados.
+
+| Comando | `panel.telemetria-uru.tech` | `gacetin.telemetria-uru.tech` |
+|---|---|---|
+| `./lab.sh publish all` | abierto | abierto (necesita el laboratorio completo) |
+| `./lab.sh publish panel` | abierto | cerrado |
+| `./lab.sh publish off` | cerrado | cerrado |
+
+- El acceso queda cerrado cada vez que se enciende el servidor, hasta ejecutar `publish`.
+- InfluxDB, la ingesta y `/admin` de Gacetín no se publican: `tunnel.yml` lista todo lo que sale.
+- Los correos se cambian en Cloudflare: Zero Trust, Access, política «Telemetría: autores y tutor».
+- La clave del túnel va en `~/.ssh/telemetria-tunnel.token` (permisos 600), fuera del repositorio. Se obtiene en
+  Cloudflare: Zero Trust, Networks, Tunnels, `telemetria-lab`. Quien la tenga puede hacerse pasar por el servidor.
+
 ## Antes de medir
 
+- Cerrar Gacetín con `./lab.sh publish panel` (o todo con `off`): las visitas alterarían la carga de los nodos.
 - La red no es de 1 Gbps constantes: cada tipo de máquina tiene una velocidad base menor y ráfagas. Hay que medirla con
   `iperf3` y anotarla con los resultados.
 - La utilización del enlace (variable 9) se calcula siempre contra 1 Gbps nominal, aunque la velocidad base sea menor.
