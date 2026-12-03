@@ -6,6 +6,7 @@ import { MultiSeriesChart } from './components/MultiSeriesChart'
 import type {
   NodeDetailData,
   NodeSummary,
+  OverheadViewData,
   SeriesPoint,
   TelemetryClient,
 } from './types/telemetry'
@@ -123,6 +124,52 @@ const SAMPLE_DETAIL: NodeDetailData = {
   nodeStatus: [{ timestampMs: 1_700_000_000_000, value: 1 }],
 }
 
+const SAMPLE_OVERHEAD: OverheadViewData = {
+  summaries: [
+    {
+      nodeId: 'nodo-1',
+      cpuMeanPct: 0.6,
+      cpuP95Pct: 1.1,
+      ramMeanMb: 18.0,
+      ramP95Mb: 21.5,
+      telemetryMeanKbps: 12.0,
+      telemetryP95Kbps: 16.4,
+      samples: 60,
+    },
+    {
+      nodeId: 'nodo-2',
+      cpuMeanPct: 1.9,
+      cpuP95Pct: 2.4,
+      ramMeanMb: 40.0,
+      ramP95Mb: 46.0,
+      telemetryMeanKbps: 14.0,
+      telemetryP95Kbps: 18.0,
+      samples: 60,
+    },
+  ],
+  cpuByNode: [
+    {
+      id: 'nodo-1-cpu',
+      label: 'nodo-1',
+      points: [{ timestampMs: 1_700_000_000_000, value: 1.1 }],
+    },
+  ],
+  ramByNode: [
+    {
+      id: 'nodo-1-ram',
+      label: 'nodo-1',
+      points: [{ timestampMs: 1_700_000_000_000, value: 21.5 }],
+    },
+  ],
+  bandwidthByNode: [
+    {
+      id: 'nodo-1-bw',
+      label: 'nodo-1',
+      points: [{ timestampMs: 1_700_000_000_000, value: 16.4 }],
+    },
+  ],
+}
+
 function createMockClient(
   overrides: Partial<TelemetryClient> = {},
 ): TelemetryClient {
@@ -135,6 +182,7 @@ function createMockClient(
       ],
     })),
     fetchNodeDetail: vi.fn(async () => SAMPLE_DETAIL),
+    fetchOverhead: vi.fn(async () => SAMPLE_OVERHEAD),
     fetchStatusEvents: vi.fn(async () => [
       {
         id: 'nodo-2-inactive-1699999980000',
@@ -187,7 +235,8 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'Detalle de nodo' })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Overhead del agente' }))
-    expect(screen.getByRole('heading', { level: 2, name: 'Overhead del agente' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Overhead del agente' }).getAttribute('aria-current')).toBe('page')
+    expect(screen.getByText(/Consumo del agente frente a los criterios de la Tabla 4\.2/)).toBeTruthy()
 
     await waitFor(() => {
       expect(screen.getByTestId('load-phase').textContent).toContain('Series listas')
@@ -319,6 +368,24 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
         expect.any(AbortSignal),
       )
     })
+  })
+
+  test('renders agent overhead compliance table and threshold charts (#32)', async () => {
+    const client = createMockClient()
+    render(<App client={client} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Overhead del agente' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('CPU nodo-1: cumple')).toBeTruthy()
+      expect(screen.getByLabelText('CPU nodo-2: excede el umbral')).toBeTruthy()
+      expect(screen.getByLabelText('RAM nodo-1: cumple')).toBeTruthy()
+      expect(screen.getByLabelText('Ancho de banda nodo-1: cumple')).toBeTruthy()
+    })
+
+    expect(screen.getByText('umbral 2 %')).toBeTruthy()
+    expect(screen.getByText('umbral 50 MB')).toBeTruthy()
+    expect(screen.getByText('umbral 1 % del enlace')).toBeTruthy()
   })
 
   test('fetchNodeDetail separates protocols, interfaces and Table 4.9 tags (#69)', async () => {

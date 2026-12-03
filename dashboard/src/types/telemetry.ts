@@ -69,6 +69,24 @@ export interface NodeDetailData {
   nodeStatus: SeriesPoint[]
 }
 
+export interface NodeOverheadSummary {
+  nodeId: string
+  cpuMeanPct: number
+  cpuP95Pct: number
+  ramMeanMb: number
+  ramP95Mb: number
+  telemetryMeanKbps: number
+  telemetryP95Kbps: number
+  samples: number
+}
+
+export interface OverheadViewData {
+  summaries: NodeOverheadSummary[]
+  cpuByNode: NamedSeries[]
+  ramByNode: NamedSeries[]
+  bandwidthByNode: NamedSeries[]
+}
+
 export interface TimeBounds {
   from: string
   to: string
@@ -91,6 +109,12 @@ export interface TelemetryClient {
     window: TimeWindow,
     signal?: AbortSignal,
   ): Promise<NodeDetailData>
+  // Resumen de overhead (media y p95) y series comparativas por nodo (#32).
+  fetchOverhead?(
+    nodeIds: string[],
+    window: TimeWindow,
+    signal?: AbortSignal,
+  ): Promise<OverheadViewData>
 }
 
 const PRESET_DURATION_MS: Record<'5m' | '1h' | '24h', number> = {
