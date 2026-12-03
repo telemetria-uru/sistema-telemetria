@@ -4,6 +4,7 @@ import { createHttpTelemetryClient } from './api/telemetryClient'
 import { App } from './App'
 import { MultiSeriesChart } from './components/MultiSeriesChart'
 import type {
+  LiveSubscriptionHandlers,
   NodeDetailData,
   NodeSummary,
   OverheadViewData,
@@ -386,6 +387,110 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     expect(screen.getByText('umbral 2 %')).toBeTruthy()
     expect(screen.getByText('umbral 50 MB')).toBeTruthy()
     expect(screen.getByText('umbral 1 % del enlace')).toBeTruthy()
+  })
+
+  test('applies live WebSocket metrics and status events in real time', async () => {
+    let capturedHandlers: LiveSubscriptionHandlers | undefined
+    const client = createMockClient({
+      subscribeLive: vi.fn((handlers: LiveSubscriptionHandlers) => {
+        capturedHandlers = handlers
+        handlers.onStateChange('live')
+        return () => {}
+      }),
+    })
+
+    render(<App client={client} />)
+
+    await waitFor(() => {
+      expect(screen.getByText(/1 activos · 1 inactivos/)).toBeTruthy()
+      expect(screen.getByTestId('live-status').textContent).toBe('En vivo')
+    })
+
+    // Llega evento de recuperación en vivo para nodo-2 y métrica actualizada para nodo-1.
+    capturedHandlers?.onMessage({
+      type: 'statusEvent',
+      nodeId: 'nodo-2',
+      timestampMs: 1_700_000_030_000,
+      status: 'active',
+      lastHeartbeatMs: 1_700_000_030_000,
+      agentVersion: '0.1.0',
+    })
+    capturedHandlers?.onMessage({
+      type: 'metrics',
+      nodeId: 'nodo-1',
+      timestampMs: 1_700_000_031_000,
+      metrics: {
+        cpu: { totalPct: 77.5, perCorePct: [77.5] },
+      },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(/2 activos · 0 inactivos/)).toBeTruthy()
+      expect(screen.getByText('77,5 %')).toBeTruthy()
+      expect(screen.getByText('Latido recibido (en vivo)')).toBeTruthy()
+    })
+
+    // Muestra atrasada (búfer reenviado) con timestamp anterior debe ignorarse (#72).
+    capturedHandlers?.onMessage({
+      type: 'metrics',
+      nodeId: 'nodo-1',
+      timestampMs: 1_700_000_010_000,
+      metrics: {
+        cpu: { totalPct: 11.1, perCorePct: [11.1] },
+      },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('77,5 %')).toBeTruthy()
+      expect(screen.queryByText('11,1 %')).toBeNull()
+    })
+  })
+
+  test('overhead view does not refetch on live metrics and WS reconnect reloads /api/nodes (#72)', async () => {
+    let capturedHandlers: LiveSubscriptionHandlers | undefined
+    const client = createMockClient({
+      subscribeLive: vi.fn((handlers: LiveSubscriptionHandlers) => {
+        capturedHandlers = handlers
+        handlers.onStateChange('live')
+        return () => {}
+      }),
+    })
+
+    render(<App client={client} />)
+
+    await waitFor(() => {
+      expect(client.fetchNodes).toHaveBeenCalledTimes(1)
+    })
+
+    // Abrir vista de overhead y enviar varias métricas en vivo: fetchOverhead solo se ejecuta una vez.
+    fireEvent.click(screen.getByRole('button', { name: 'Overhead del agente' }))
+    await waitFor(() => {
+      expect(client.fetchOverhead).toHaveBeenCalledTimes(1)
+    })
+
+    capturedHandlers?.onMessage({
+      type: 'metrics',
+      nodeId: 'nodo-1',
+      timestampMs: 1_700_000_040_000,
+      metrics: { cpu: { totalPct: 50, perCorePct: [50] } },
+    })
+    capturedHandlers?.onMessage({
+      type: 'metrics',
+      nodeId: 'nodo-1',
+      timestampMs: 1_700_000_041_000,
+      metrics: { cpu: { totalPct: 55, perCorePct: [55] } },
+    })
+
+    expect(client.fetchOverhead).toHaveBeenCalledTimes(1)
+
+    // Simular desconexión y reconexión del WebSocket: debe recargar /api/nodes y /api/events.
+    capturedHandlers?.onStateChange('reconnecting')
+    capturedHandlers?.onStateChange('live')
+
+    await waitFor(() => {
+      expect(client.fetchNodes).toHaveBeenCalledTimes(2)
+      expect(client.fetchStatusEvents).toHaveBeenCalledTimes(2)
+    })
   })
 
   test('fetchNodeDetail separates protocols, interfaces and Table 4.9 tags (#69)', async () => {

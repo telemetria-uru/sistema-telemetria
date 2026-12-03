@@ -1,6 +1,6 @@
 // Estructura principal del dashboard: barra superior, selector de ventana y vistas (#29 y #30).
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { defaultTelemetryClient } from './api/telemetryClient'
 import { NodeDetailView } from './components/NodeDetailView'
 import { OverheadView } from './components/OverheadView'
@@ -38,6 +38,7 @@ function formatWindowLabel(window: TimeWindow): string {
 
 // Ventana fija de 5 min para los mini-gráficos de CPU en la vista general (Figura 4.13).
 const OVERVIEW_SPARKLINE_WINDOW: TimeWindow = { preset: '5m' }
+const OVERVIEW_SPARKLINE_MS = 5 * 60 * 1000
 
 export function App({ client = defaultTelemetryClient }: AppProps) {
   const [activeView, setActiveView] = useState<DashboardView>('overview')
@@ -52,9 +53,14 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
   const [overheadLoading, setOverheadLoading] = useState(false)
   const [statusEvents, setStatusEvents] = useState<NodeStatusLogEntry[]>([])
   const [phase, setPhase] = useState<LoadPhase>('loading-nodes')
+  const [wsState, setWsState] = useState<LiveConnectionState | null>(null)
+  const [reloadToken, setReloadToken] = useState(0)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const lastMetricTsByNodeRef = useRef<Map<string, number>>(new Map())
+  const prevWsStateRef = useRef<LiveConnectionState | null>(null)
 
   // Fase 1 de la ruta crítica (#29): estado actual de los nodos y eventos reales de node_status.
+  // También se vuelve a ejecutar al reconectar el WebSocket para sincronizar cambios perdidos (#72).
   useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
@@ -66,11 +72,20 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
           return
         }
 
+        for (const node of fetchedNodes) {
+          if (node.lastHeartbeatMs > 0) {
+            const prevTs = lastMetricTsByNodeRef.current.get(node.nodeId) ?? 0
+            if (node.lastHeartbeatMs > prevTs) {
+              lastMetricTsByNodeRef.current.set(node.nodeId, node.lastHeartbeatMs)
+            }
+          }
+        }
+
         setNodes(fetchedNodes)
         setSelectedNodeId((prev) => prev ?? fetchedNodes[0]?.nodeId ?? null)
         setNodesLoaded(true)
         setErrorMessage(null)
-        setPhase('loading-series')
+        setPhase((prev) => (prev === 'ready' ? 'ready' : 'loading-series'))
 
         // Carga el historial real de transiciones desde /api/events sin bloquear las tarjetas.
         try {
@@ -97,7 +112,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
       cancelled = true
       controller.abort()
     }
-  }, [client])
+  }, [client, reloadToken])
 
   const nodeIdsKey = useMemo(
     () =>
@@ -183,6 +198,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
   }, [activeView, selectedNodeId, timeWindow, client])
 
   // Carga el resumen de overhead y series comparativas por nodo al abrir la vista #32.
+  // Depende solo de nodeIdsKey (identificadores estables) para no cancelarse con métricas en vivo (#72).
   useEffect(() => {
     if (activeView !== 'overhead' || !client.fetchOverhead) {
       return
@@ -191,7 +207,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     const controller = new AbortController()
     let cancelled = false
     const fetchOverhead = client.fetchOverhead
-    const nodeIds = nodes.map((node) => node.nodeId)
+    const nodeIds = nodeIdsKey ? nodeIdsKey.split(',') : []
 
     async function loadOverhead() {
       setOverheadLoading(true)
@@ -217,12 +233,139 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
       cancelled = true
       controller.abort()
     }
-  }, [activeView, nodes, timeWindow, client])
+  }, [activeView, nodeIdsKey, timeWindow, client])
+
+  // Suscripción en vivo a /ws/live para actualizar tarjetas, series y eventos en tiempo real.
+  useEffect(() => {
+    if (!client.subscribeLive) {
+      return
+    }
+
+    return client.subscribeLive({
+      onStateChange: (nextState) => {
+        const prev = prevWsStateRef.current
+        prevWsStateRef.current = nextState
+        setWsState(nextState)
+        // Al recuperar la conexión WebSocket, recargar /api/nodes y /api/events (#72).
+        if (nextState === 'live' && (prev === 'reconnecting' || prev === 'disconnected')) {
+          setReloadToken((token) => token + 1)
+        }
+      },
+      onMessage: (message) => {
+        if (message.type === 'statusEvent') {
+          setNodes((prev) => {
+            const exists = prev.some((n) => n.nodeId === message.nodeId)
+            if (!exists) {
+              return [
+                ...prev,
+                {
+                  nodeId: message.nodeId,
+                  status: message.status,
+                  lastHeartbeatMs: message.lastHeartbeatMs || message.timestampMs,
+                  agentVersion: message.agentVersion,
+                  cpuPct: 0,
+                  ramUsedMb: 0,
+                  ramUsedPct: 0,
+                  throughputRps: 0,
+                  p95LatencyMs: null,
+                  errorRatePct: 0,
+                },
+              ]
+            }
+            return prev.map((n) =>
+              n.nodeId === message.nodeId
+                ? {
+                    ...n,
+                    status: message.status,
+                    lastHeartbeatMs: message.lastHeartbeatMs || message.timestampMs,
+                    agentVersion: message.agentVersion || n.agentVersion,
+                  }
+                : n,
+            )
+          })
+
+          setStatusEvents((prev) => [
+            {
+              id: `${message.nodeId}-${message.status}-${message.timestampMs}`,
+              timestampMs: message.timestampMs,
+              nodeId: message.nodeId,
+              status: message.status,
+              detail:
+                message.status === 'active'
+                  ? 'Latido recibido (en vivo)'
+                  : 'Sin latidos durante 15 s (3 latidos perdidos)',
+            },
+            ...prev.slice(0, 49),
+          ])
+          return
+        }
+
+        // Ignorar muestras atrasadas (p. ej. búfer reenviado tras reconexión del agente) (#72).
+        const prevTs = lastMetricTsByNodeRef.current.get(message.nodeId)
+        if (prevTs !== undefined && message.timestampMs < prevTs) {
+          return
+        }
+        lastMetricTsByNodeRef.current.set(message.nodeId, message.timestampMs)
+
+        const { metrics } = message
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (n.nodeId !== message.nodeId) {
+              return n
+            }
+            const reqs = metrics.requests ?? []
+            const throughputRps =
+              reqs.length > 0
+                ? reqs.reduce((sum, r) => sum + r.throughputRps, 0)
+                : n.throughputRps
+            const p95Values = reqs
+              .map((r) => r.p95Ms)
+              .filter((v): v is number => typeof v === 'number')
+            const p95LatencyMs =
+              p95Values.length > 0 ? Math.max(...p95Values) : n.p95LatencyMs
+            const errorRatePct =
+              reqs.length > 0
+                ? Math.max(...reqs.map((r) => r.errorRatePct))
+                : n.errorRatePct
+
+            return {
+              ...n,
+              lastHeartbeatMs: Math.max(n.lastHeartbeatMs, message.timestampMs),
+              cpuPct: metrics.cpu ? metrics.cpu.totalPct : n.cpuPct,
+              ramUsedMb: metrics.memory ? metrics.memory.ramUsedMb : n.ramUsedMb,
+              ramUsedPct: metrics.memory ? metrics.memory.ramUsedPct : n.ramUsedPct,
+              throughputRps,
+              p95LatencyMs,
+              errorRatePct,
+              telemetryKbps: metrics.overhead
+                ? metrics.overhead.telemetryKbps
+                : n.telemetryKbps,
+            }
+          }),
+        )
+
+        if (metrics.cpu) {
+          const cpuPoint: SeriesPoint = {
+            timestampMs: message.timestampMs,
+            value: metrics.cpu.totalPct,
+          }
+          const cutoffMs = message.timestampMs - OVERVIEW_SPARKLINE_MS
+          setSeriesByNode((prev) => {
+            const existing = (prev[message.nodeId] ?? []).filter((pt) => pt.timestampMs >= cutoffMs)
+            return {
+              ...prev,
+              [message.nodeId]: [...existing.slice(-299), cpuPoint],
+            }
+          })
+        }
+      },
+    })
+  }, [client])
 
   const activeCount = nodes.filter((node) => node.status === 'active').length
   const inactiveCount = nodes.length - activeCount
-  // Sin WebSocket activo en esta fase (#29), el indicador permanece en estado neutro.
-  const liveState: LiveConnectionState = 'idle'
+  // El estado en vivo proviene exclusivamente del WebSocket; sin suscripción permanece neutro.
+  const liveState: LiveConnectionState = wsState ?? 'idle'
 
   const seriesPointsCount = Object.values(seriesByNode).reduce(
     (acc, points) => acc + points.length,
