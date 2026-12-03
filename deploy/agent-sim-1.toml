@@ -1,0 +1,8 @@
+# Configuración del agente simulado 1 para el entorno de integración (issue #5).
+node_id = "node-sim-1"
+server_addr = "http://ingesta-grpc:50051"
+iface = "eth0"
+service_ports = []
+mounts = []
+batch_interval_s = 5
+buffer_capacity = 720
