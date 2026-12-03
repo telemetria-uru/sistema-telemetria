@@ -31,6 +31,7 @@ const LIVE_LABELS: Record<LiveConnectionState, string> = {
   live: 'En vivo',
   reconnecting: 'Reconectando',
   disconnected: 'Sin conexión',
+  idle: 'Solo consulta',
 }
 
 // Formatea un instante en formato compatible con <input type="datetime-local">.
@@ -78,15 +79,14 @@ export function TopBar({
           <h1 className="topbar__title">Telemetría · Monitor de nodos</h1>
         </div>
 
-        <nav className="topbar__tabs" aria-label="Vistas del monitor" role="tablist">
+        <nav className="topbar__tabs" aria-label="Vistas del monitor">
           {VIEW_TABS.map((tab) => {
             const isActive = activeView === tab.id
             return (
               <button
                 key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={isActive}
+                aria-current={isActive ? 'page' : undefined}
                 className={`topbar__tab ${isActive ? 'topbar__tab--active' : ''}`}
                 onClick={() => onSelectView(tab.id)}
               >

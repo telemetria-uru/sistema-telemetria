@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { createHttpTelemetryClient } from './api/telemetryClient'
 import { App } from './App'
 import type { NodeSummary, SeriesPoint, TelemetryClient } from './types/telemetry'
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
 })
 
 const SAMPLE_NODES: NodeSummary[] = [
@@ -47,41 +49,45 @@ function createMockClient(
 }
 
 describe('Dashboard shell (#29)', () => {
-  test('renders top bar, tabs, time window selector and live indicator', async () => {
+  test('renders top bar, navigation buttons, time window selector and neutral live indicator', async () => {
     const client = createMockClient()
     render(<App client={client} />)
 
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
       'Telemetría · Monitor de nodos',
     )
-    expect(screen.getByRole('tab', { name: 'Vista general' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: 'Detalle de nodo' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: 'Overhead del agente' })).toBeTruthy()
+    const overviewBtn = screen.getByRole('button', { name: 'Vista general' })
+    expect(overviewBtn.getAttribute('aria-current')).toBe('page')
+    expect(screen.getByRole('button', { name: 'Detalle de nodo' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Overhead del agente' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '5 min' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '1 h' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '24 h' })).toBeTruthy()
 
     await waitFor(() => {
-      expect(screen.getByTestId('live-status').textContent).toBe('En vivo')
+      expect(screen.getByTestId('load-phase').textContent).toContain('Series listas')
     })
+    // Sin WebSocket activo (#29), no debe afirmar «En vivo».
+    expect(screen.getByTestId('live-status').textContent).toBe('Solo consulta')
   })
 
   test('switches between the three dashboard views', async () => {
     const client = createMockClient()
     render(<App client={client} />)
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Detalle de nodo' }))
-    expect(screen.getByRole('tabpanel', { name: 'Detalle de nodo' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Detalle de nodo' }))
+    expect(screen.getByRole('button', { name: 'Detalle de nodo' }).getAttribute('aria-current')).toBe('page')
+    expect(screen.getByRole('heading', { level: 2, name: 'Detalle de nodo' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Overhead del agente' }))
-    expect(screen.getByRole('tabpanel', { name: 'Overhead del agente' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Overhead del agente' }))
+    expect(screen.getByRole('heading', { level: 2, name: 'Overhead del agente' })).toBeTruthy()
 
     await waitFor(() => {
       expect(screen.getByTestId('load-phase').textContent).toContain('Series listas')
     })
   })
 
-  test('changes time window preset and supports custom range', async () => {
+  test('changes time window preset without refetching nodes and supports custom range', async () => {
     const client = createMockClient()
     render(<App client={client} />)
 
@@ -116,6 +122,28 @@ describe('Dashboard shell (#29)', () => {
         expect.any(AbortSignal),
       )
     })
+
+    // Cambiar de ventana no debe volver a consultar /api/nodes.
+    expect(client.fetchNodes).toHaveBeenCalledTimes(1)
+  })
+
+  test('fetchSeries preserves other nodes when one node fails (Promise.allSettled)', async () => {
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const target = String(url)
+      if (target.includes('/nodes/nodo-2/')) {
+        return new Response('server error', { status: 500 })
+      }
+      return new Response(JSON.stringify([{ timestampMs: 1_700_000_000_000, value: 42.5 }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const httpClient = createHttpTelemetryClient('/api')
+    const result = await httpClient.fetchSeries(['nodo-1', 'nodo-2'], { preset: '5m' })
+    expect(result['nodo-1']).toEqual([{ timestampMs: 1_700_000_000_000, value: 42.5 }])
+    expect(result['nodo-2']).toBeUndefined()
   })
 
   test('loads node status before historical series (critical rendering path)', async () => {

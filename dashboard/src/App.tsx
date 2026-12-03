@@ -1,6 +1,6 @@
 // Estructura principal del dashboard: barra superior, selector de ventana y carga en dos fases (#29).
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { defaultTelemetryClient } from './api/telemetryClient'
 import { TopBar } from './components/TopBar'
 import type {
@@ -34,16 +34,17 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
   const [activeView, setActiveView] = useState<DashboardView>('overview')
   const [timeWindow, setTimeWindow] = useState<TimeWindow>({ preset: '5m' })
   const [nodes, setNodes] = useState<NodeSummary[]>([])
+  const [nodesLoaded, setNodesLoaded] = useState(false)
   const [seriesByNode, setSeriesByNode] = useState<Record<string, SeriesPoint[]>>({})
   const [phase, setPhase] = useState<LoadPhase>('loading-nodes')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  // Ruta crítica de renderizado (#29): primero estado y valores actuales; después series históricas.
+  // Fase 1 de la ruta crítica (#29): estado y valores actuales de los nodos (una sola vez al montar).
   useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
 
-    async function loadCriticalPath() {
+    async function loadNodes() {
       try {
         const fetchedNodes = await client.fetchNodes(controller.signal)
         if (cancelled) {
@@ -51,17 +52,9 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         }
 
         setNodes(fetchedNodes)
+        setNodesLoaded(true)
         setErrorMessage(null)
         setPhase('loading-series')
-
-        const nodeIds = fetchedNodes.map((node) => node.nodeId)
-        const fetchedSeries = await client.fetchSeries(nodeIds, timeWindow, controller.signal)
-        if (cancelled) {
-          return
-        }
-
-        setSeriesByNode(fetchedSeries)
-        setPhase('ready')
       } catch (err) {
         if (cancelled || controller.signal.aborted) {
           return
@@ -72,18 +65,61 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
       }
     }
 
-    void loadCriticalPath()
+    void loadNodes()
 
     return () => {
       cancelled = true
       controller.abort()
     }
-  }, [client, timeWindow])
+  }, [client])
+
+  const nodeIdsKey = useMemo(
+    () =>
+      nodes
+        .map((node) => node.nodeId)
+        .sort()
+        .join(','),
+    [nodes],
+  )
+
+  // Fase 2 de la ruta crítica: series históricas para la ventana seleccionada sin reconsultar /api/nodes.
+  useEffect(() => {
+    if (!nodesLoaded) {
+      return
+    }
+    const controller = new AbortController()
+    let cancelled = false
+    const nodeIds = nodeIdsKey ? nodeIdsKey.split(',') : []
+
+    async function loadSeries() {
+      try {
+        const fetchedSeries = await client.fetchSeries(nodeIds, timeWindow, controller.signal)
+        if (cancelled) {
+          return
+        }
+        setSeriesByNode(fetchedSeries)
+        setPhase('ready')
+      } catch {
+        if (cancelled || controller.signal.aborted) {
+          return
+        }
+        // Mantener los nodos ya cargados si falla la descarga de series.
+        setPhase('ready')
+      }
+    }
+
+    void loadSeries()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [client, nodesLoaded, nodeIdsKey, timeWindow])
 
   const activeCount = nodes.filter((node) => node.status === 'active').length
   const inactiveCount = nodes.length - activeCount
-  const liveState: LiveConnectionState =
-    phase === 'error' ? 'disconnected' : phase === 'loading-nodes' ? 'reconnecting' : 'live'
+  // Sin WebSocket activo en esta fase (#29), el indicador permanece en estado neutro.
+  const liveState: LiveConnectionState = 'idle'
 
   const seriesPointsCount = Object.values(seriesByNode).reduce(
     (acc, points) => acc + points.length,
@@ -97,7 +133,9 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         onSelectView={setActiveView}
         timeWindow={timeWindow}
         onChangeTimeWindow={(nextWindow) => {
-          setPhase('loading-nodes')
+          if (nodesLoaded) {
+            setPhase('loading-series')
+          }
           setTimeWindow(nextWindow)
         }}
         liveState={liveState}
@@ -123,7 +161,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         </section>
 
         {activeView === 'overview' && (
-          <section className="view-panel" role="tabpanel" aria-label="Vista general">
+          <section className="view-panel" aria-label="Vista general">
             <h2 className="view-panel__title">Vista general de nodos</h2>
             <p className="view-panel__hint">
               Contenedor preparado para tarjetas de nodos, resumen del sistema y registro de eventos
@@ -133,7 +171,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         )}
 
         {activeView === 'detail' && (
-          <section className="view-panel" role="tabpanel" aria-label="Detalle de nodo">
+          <section className="view-panel" aria-label="Detalle de nodo">
             <h2 className="view-panel__title">Detalle de nodo</h2>
             <p className="view-panel__hint">
               Contenedor preparado para hardware, rendimiento de red y overhead por nodo (Figura
@@ -143,7 +181,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         )}
 
         {activeView === 'overhead' && (
-          <section className="view-panel" role="tabpanel" aria-label="Overhead del agente">
+          <section className="view-panel" aria-label="Overhead del agente">
             <h2 className="view-panel__title">Overhead del agente</h2>
             <p className="view-panel__hint">
               Contenedor preparado para la tabla de cumplimiento p95 y gráficos frente a los

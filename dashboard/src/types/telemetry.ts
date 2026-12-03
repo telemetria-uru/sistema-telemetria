@@ -8,7 +8,7 @@ export type TimeWindow =
   | { preset: '5m' | '1h' | '24h' }
   | { preset: 'custom'; from: string; to: string }
 
-export type LiveConnectionState = 'live' | 'reconnecting' | 'disconnected'
+export type LiveConnectionState = 'live' | 'reconnecting' | 'disconnected' | 'idle'
 
 export type NodeStatus = 'active' | 'inactive'
 
@@ -23,6 +23,7 @@ export interface NodeSummary {
   throughputRps: number
   p95LatencyMs: number | null
   errorRatePct: number
+  telemetryKbps?: number
 }
 
 export interface SeriesPoint {

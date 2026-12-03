@@ -154,6 +154,11 @@ body {
   color: var(--danger);
 }
 
+.live-pill--idle {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+}
+
 .custom-window {
   margin-top: 0.75rem;
   padding-top: 0.75rem;
