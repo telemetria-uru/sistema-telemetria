@@ -1,4 +1,4 @@
-//! API de consulta REST y WebSocket del servidor central (Figura 4.6, issue #27).
+//! API de consulta REST y WebSocket del servidor central (Figura 4.6, issues #27 y #28).
 
 use std::env;
 use std::error::Error;
@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use server::flux::{FluxConfig, FluxQueryClient};
+use server::live_hub::{DEFAULT_HUB_CAPACITY, DEFAULT_LIVE_FEED_URL, LiveHub};
 use server::query_api::{MetricsStore, build_router};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -24,6 +25,14 @@ fn init_tracing() {
 fn resolve_listen_addr() -> Result<SocketAddr, Box<dyn Error>> {
     let raw = env::var("API_LISTEN_ADDR").unwrap_or_else(|_| DEFAULT_LISTEN_ADDR.to_owned());
     Ok(raw.parse()?)
+}
+
+/// Resuelve la dirección gRPC interna de `LiveFeedService` desde `INGEST_LIVE_FEED_URL`.
+fn resolve_live_feed_url() -> String {
+    env::var("INGEST_LIVE_FEED_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_LIVE_FEED_URL.to_owned())
 }
 
 /// Espera `SIGINT` o `SIGTERM` (`docker stop`) para cerrar el servidor HTTP de forma ordenada.
@@ -61,6 +70,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     init_tracing();
 
     let addr = resolve_listen_addr()?;
+    let live_feed_url = resolve_live_feed_url();
     let store: Option<Arc<dyn MetricsStore>> = match FluxConfig::from_env() {
         Some(cfg) => Some(Arc::new(FluxQueryClient::new(cfg))),
         None => {
@@ -69,11 +79,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    let app = build_router(store);
+    let live_hub = LiveHub::new(DEFAULT_HUB_CAPACITY);
+    let subscriber_task = live_hub.spawn_grpc_subscriber(live_feed_url.clone());
+
+    let app = build_router(store, live_hub);
     let listener = TcpListener::bind(addr).await?;
     info!(
         version = env!("CARGO_PKG_VERSION"),
         %addr,
+        live_feed_url = %live_feed_url,
         "starting api-consulta server"
     );
 
@@ -81,5 +95,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
+    subscriber_task.abort();
     Ok(())
 }
