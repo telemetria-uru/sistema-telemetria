@@ -17,6 +17,25 @@ Sistema distribuido para el monitoreo y análisis de métricas de rendimiento en
 
 Estado: contrato y agente; los binarios del servidor y el tablero son solo el punto de partida.
 
+## Laboratorio
+
+Un servidor central y cinco nodos. El servidor ejecuta `ingesta-grpc`, `api-consulta`, InfluxDB y el tablero. Cada nodo
+ejecuta el agente y una parte de Gacetín distribuido, la aplicación observada:
+
+| Nodo | Qué ejecuta |
+|---|---|
+| 1 | Frontend de Gacetín, pasarela (la entrada a los servicios) y PostgreSQL |
+| 2 | Lectores y segunda copia de fuentes |
+| 3 | Fuentes y segunda copia de lectores |
+| 4 | Ediciones |
+| 5 | Imágenes y segunda copia de ediciones |
+
+El agente es lo único que se repite en los cinco nodos. El frontend de Gacetín no se replica: el tráfico que se mide es el
+HTTP que llega a la pasarela y el gRPC entre servicios, y no depende de cuántos frontends haya. Si cae el nodo 1, Gacetín
+deja de funcionar, pero el tablero sigue en pie y debe marcar ese nodo como inactivo.
+
+Los motivos del reparto están en el README de [gacetin-distribuido](https://github.com/telemetria-uru/gacetin-distribuido).
+
 ## Requisitos
 
 - Rust mediante [rustup](https://rustup.rs) (la versión se toma de `rust-toolchain.toml`)
