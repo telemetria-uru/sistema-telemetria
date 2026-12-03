@@ -1,0 +1,70 @@
+// Tipos de dominio del dashboard alineados con api-consulta (#27 y #28) y las Figuras 4.13-4.15.
+
+export type DashboardView = 'overview' | 'detail' | 'overhead'
+
+export type TimePreset = '5m' | '1h' | '24h' | 'custom'
+
+export type TimeWindow =
+  | { preset: '5m' | '1h' | '24h' }
+  | { preset: 'custom'; from: string; to: string }
+
+export type LiveConnectionState = 'live' | 'reconnecting' | 'disconnected' | 'idle'
+
+export type NodeStatus = 'active' | 'inactive'
+
+export interface NodeSummary {
+  nodeId: string
+  status: NodeStatus
+  lastHeartbeatMs: number
+  agentVersion: string
+  cpuPct: number
+  ramUsedMb: number
+  ramUsedPct: number
+  throughputRps: number
+  p95LatencyMs: number | null
+  errorRatePct: number
+  telemetryKbps?: number
+}
+
+export interface SeriesPoint {
+  timestampMs: number
+  value: number
+}
+
+export interface TimeBounds {
+  from: string
+  to: string
+}
+
+export interface TelemetryClient {
+  // Fase 1 de la ruta crítica: estado y valores actuales de los nodos.
+  fetchNodes(signal?: AbortSignal): Promise<NodeSummary[]>
+  // Fase 2 de la ruta crítica: series históricas para la ventana seleccionada.
+  fetchSeries(
+    nodeIds: string[],
+    window: TimeWindow,
+    signal?: AbortSignal,
+  ): Promise<Record<string, SeriesPoint[]>>
+}
+
+const PRESET_DURATION_MS: Record<'5m' | '1h' | '24h', number> = {
+  '5m': 5 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+  '24h': 24 * 60 * 60 * 1000,
+}
+
+// Convierte una ventana relativa o personalizada en marcas ISO-8601 para las consultas REST.
+export function resolveWindowBounds(window: TimeWindow, nowMs: number = Date.now()): TimeBounds {
+  if (window.preset === 'custom') {
+    return {
+      from: new Date(window.from).toISOString(),
+      to: new Date(window.to).toISOString(),
+    }
+  }
+
+  const durationMs = PRESET_DURATION_MS[window.preset]
+  return {
+    from: new Date(nowMs - durationMs).toISOString(),
+    to: new Date(nowMs).toISOString(),
+  }
+}
