@@ -13,11 +13,10 @@ anyhow.workspace = true
 bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-hyper.workspace = true
 hyper-util.workspace = true
 telemetry-proto.workspace = true
-tokio.workspace = true
-tokio-stream.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio-stream = { workspace = true, features = ["net"] }
 tonic.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
