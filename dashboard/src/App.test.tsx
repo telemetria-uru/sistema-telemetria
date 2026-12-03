@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createHttpTelemetryClient } from './api/telemetryClient'
 import { App } from './App'
@@ -11,6 +11,9 @@ import type {
   SeriesPoint,
   TelemetryClient,
 } from './types/telemetry'
+
+// Las máquinas del CI pueden tardar más de 1 s (el límite por defecto) en el primer renderizado.
+configure({ asyncUtilTimeout: 5_000 })
 
 afterEach(() => {
   cleanup()
@@ -316,6 +319,8 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     await waitFor(() => {
       expect(screen.getByText(/1 activos · 1 inactivos/)).toBeTruthy()
       expect(screen.getByTestId('load-phase').textContent).toContain('cargando series')
+      // React pide las series después de pintar: sin esperar a la petición, no habría nada que resolver.
+      expect(client.fetchSeries).toHaveBeenCalled()
     })
 
     resolveSeries?.({ 'nodo-1': [{ timestampMs: 1_700_000_000_000, value: 30 }] })
