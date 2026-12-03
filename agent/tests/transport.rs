@@ -1,4 +1,5 @@
 //! Transporte de extremo a extremo contra un servidor gRPC de prueba.
+#![cfg(target_os = "linux")] // Los recolectores leen /proc.
 
 mod common;
 

@@ -15,7 +15,7 @@ Sistema distribuido para el monitoreo y análisis de métricas de rendimiento en
 | `docs/` | Fuentes editables de los diagramas |
 | `.github/workflows/` | Pipeline de integración continua |
 
-Estado: contrato definido; los binarios y el tablero son solo el punto de partida.
+Estado: contrato y agente; los binarios del servidor y el tablero son solo el punto de partida.
 
 ## Requisitos
 
@@ -23,8 +23,24 @@ Estado: contrato definido; los binarios y el tablero son solo el punto de partid
 - Node.js 24 o posterior
 - Docker, para el entorno de integración
 
-No hace falta instalar `protoc`: el contrato se compila con `protox`. El agente lee `/proc`, así que sus
-recolectores solo funcionan en Linux; en macOS o Windows se ejecuta dentro de un contenedor.
+No hace falta instalar `protoc`: el contrato se compila con `protox`.
+
+## Agente
+
+```sh
+cargo build --release -p agent
+cp agent/agent.example.toml agent.toml      # ajustar node_id, server_addr, iface y service_ports
+sudo setcap cap_net_raw+ep target/release/agente-telemetria
+./target/release/agente-telemetria agent.toml
+```
+
+- Solo funciona en Linux: lee `/proc` y captura con un socket `AF_PACKET`.
+- `CAP_NET_RAW` solo hace falta si `service_ports` no está vacío; no es necesario ejecutarlo como root.
+- Cada nodo necesita `sysctl -w net.core.rmem_max=4194304` (permanente en `/etc/sysctl.d/`): con el valor por defecto
+  la cola de captura es pequeña y una ráfaga pierde peticiones. El agente avisa al iniciar y cuando pierde datos.
+- Debe arrancar **antes** que los clientes del servicio: las conexiones ya abiertas no se analizan. Importa en gRPC,
+  que mantiene la misma conexión durante horas.
+- `LOG_LEVEL` admite `error`, `warn`, `info`, `debug` y `trace`.
 
 ## Comprobaciones
 
@@ -41,6 +57,13 @@ cargo test --workspace --locked
 
 # 3. Dashboard
 cd dashboard && npm ci && npm run lint && npm run typecheck && npm test && npm run build
+```
+
+Las pruebas del agente contra el núcleo y la red solo existen en Linux. En macOS se ejecutan en un contenedor:
+
+```sh
+docker run --rm --cap-add NET_RAW --cap-add NET_ADMIN -v "$PWD":/src -w /src -v telemetria-target:/target \
+  -e CARGO_TARGET_DIR=/target rust:1.95-slim-trixie cargo test -p agent
 ```
 
 ## Puertos
