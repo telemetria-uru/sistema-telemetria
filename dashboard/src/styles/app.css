@@ -176,6 +176,11 @@ body {
   color: var(--danger);
 }
 
+.live-pill--idle {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+}
+
 .custom-window {
   max-width: 1440px;
   margin: 0.75rem auto 0;

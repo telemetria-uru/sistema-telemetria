@@ -1,6 +1,6 @@
 // Estructura principal del dashboard: barra superior, selector de ventana y vistas (#29 y #30).
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { defaultTelemetryClient } from './api/telemetryClient'
 import { NodeDetailView } from './components/NodeDetailView'
 import { OverheadView } from './components/OverheadView'
@@ -36,27 +36,16 @@ function formatWindowLabel(window: TimeWindow): string {
   return labels[window.preset]
 }
 
-// Genera el registro inicial de eventos a partir del estado reportado por /api/nodes.
-function buildInitialEvents(nodes: NodeSummary[]): NodeStatusLogEntry[] {
-  return nodes
-    .map((node) => ({
-      id: `${node.nodeId}-${node.status}-${node.lastHeartbeatMs}`,
-      timestampMs: node.lastHeartbeatMs,
-      nodeId: node.nodeId,
-      status: node.status,
-      detail:
-        node.status === 'active'
-          ? 'Registro inicial del nodo'
-          : 'Sin latidos durante 15 s (3 latidos perdidos)',
-    }))
-    .sort((a, b) => b.timestampMs - a.timestampMs)
-}
+// Ventana fija de 5 min para los mini-gráficos de CPU en la vista general (Figura 4.13).
+const OVERVIEW_SPARKLINE_WINDOW: TimeWindow = { preset: '5m' }
+const OVERVIEW_SPARKLINE_MS = 5 * 60 * 1000
 
 export function App({ client = defaultTelemetryClient }: AppProps) {
   const [activeView, setActiveView] = useState<DashboardView>('overview')
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [timeWindow, setTimeWindow] = useState<TimeWindow>({ preset: '5m' })
   const [nodes, setNodes] = useState<NodeSummary[]>([])
+  const [nodesLoaded, setNodesLoaded] = useState(false)
   const [seriesByNode, setSeriesByNode] = useState<Record<string, SeriesPoint[]>>({})
   const [nodeDetail, setNodeDetail] = useState<NodeDetailData | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -65,34 +54,48 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
   const [statusEvents, setStatusEvents] = useState<NodeStatusLogEntry[]>([])
   const [phase, setPhase] = useState<LoadPhase>('loading-nodes')
   const [wsState, setWsState] = useState<LiveConnectionState | null>(null)
+  const [reloadToken, setReloadToken] = useState(0)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const lastMetricTsByNodeRef = useRef<Map<string, number>>(new Map())
+  const prevWsStateRef = useRef<LiveConnectionState | null>(null)
 
-  // Ruta crítica de renderizado (#29): primero estado y valores actuales; después series históricas.
+  // Fase 1 de la ruta crítica (#29): estado actual de los nodos y eventos reales de node_status.
+  // También se vuelve a ejecutar al reconectar el WebSocket para sincronizar cambios perdidos (#72).
   useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
 
-    async function loadCriticalPath() {
+    async function loadNodes() {
       try {
         const fetchedNodes = await client.fetchNodes(controller.signal)
         if (cancelled) {
           return
         }
 
-        setNodes(fetchedNodes)
-        setStatusEvents(buildInitialEvents(fetchedNodes))
-        setSelectedNodeId((prev) => prev ?? fetchedNodes[0]?.nodeId ?? null)
-        setErrorMessage(null)
-        setPhase('loading-series')
-
-        const nodeIds = fetchedNodes.map((node) => node.nodeId)
-        const fetchedSeries = await client.fetchSeries(nodeIds, timeWindow, controller.signal)
-        if (cancelled) {
-          return
+        for (const node of fetchedNodes) {
+          if (node.lastHeartbeatMs > 0) {
+            const prevTs = lastMetricTsByNodeRef.current.get(node.nodeId) ?? 0
+            if (node.lastHeartbeatMs > prevTs) {
+              lastMetricTsByNodeRef.current.set(node.nodeId, node.lastHeartbeatMs)
+            }
+          }
         }
 
-        setSeriesByNode(fetchedSeries)
-        setPhase('ready')
+        setNodes(fetchedNodes)
+        setSelectedNodeId((prev) => prev ?? fetchedNodes[0]?.nodeId ?? null)
+        setNodesLoaded(true)
+        setErrorMessage(null)
+        setPhase((prev) => (prev === 'ready' ? 'ready' : 'loading-series'))
+
+        // Carga el historial real de transiciones desde /api/events sin bloquear las tarjetas.
+        try {
+          const events = await client.fetchStatusEvents(controller.signal)
+          if (!cancelled) {
+            setStatusEvents(events)
+          }
+        } catch {
+          // Si /api/events falla temporalmente, conservar las tarjetas ya renderizadas.
+        }
       } catch (err) {
         if (cancelled || controller.signal.aborted) {
           return
@@ -103,13 +106,60 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
       }
     }
 
-    void loadCriticalPath()
+    void loadNodes()
 
     return () => {
       cancelled = true
       controller.abort()
     }
-  }, [client, timeWindow])
+  }, [client, reloadToken])
+
+  const nodeIdsKey = useMemo(
+    () =>
+      nodes
+        .map((node) => node.nodeId)
+        .sort()
+        .join(','),
+    [nodes],
+  )
+
+  // Fase 2 de la ruta crítica: mini-gráficos de CPU siempre sobre los últimos 5 min (Figura 4.13).
+  useEffect(() => {
+    if (!nodesLoaded) {
+      return
+    }
+    const controller = new AbortController()
+    let cancelled = false
+    const nodeIds = nodeIdsKey ? nodeIdsKey.split(',') : []
+
+    async function loadSeries() {
+      try {
+        const fetchedSeries = await client.fetchSeries(
+          nodeIds,
+          OVERVIEW_SPARKLINE_WINDOW,
+          controller.signal,
+        )
+        if (cancelled) {
+          return
+        }
+        setSeriesByNode(fetchedSeries)
+        setPhase('ready')
+      } catch {
+        if (cancelled || controller.signal.aborted) {
+          return
+        }
+        // Mantener los nodos ya cargados si falla la descarga de series.
+        setPhase('ready')
+      }
+    }
+
+    void loadSeries()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [client, nodesLoaded, nodeIdsKey])
 
   // Carga las 3 subdimensiones del nodo seleccionado al estar en la vista de detalle (#31).
   useEffect(() => {
@@ -148,6 +198,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
   }, [activeView, selectedNodeId, timeWindow, client])
 
   // Carga el resumen de overhead y series comparativas por nodo al abrir la vista #32.
+  // Depende solo de nodeIdsKey (identificadores estables) para no cancelarse con métricas en vivo (#72).
   useEffect(() => {
     if (activeView !== 'overhead' || !client.fetchOverhead) {
       return
@@ -156,7 +207,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     const controller = new AbortController()
     let cancelled = false
     const fetchOverhead = client.fetchOverhead
-    const nodeIds = nodes.map((node) => node.nodeId)
+    const nodeIds = nodeIdsKey ? nodeIdsKey.split(',') : []
 
     async function loadOverhead() {
       setOverheadLoading(true)
@@ -182,7 +233,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
       cancelled = true
       controller.abort()
     }
-  }, [activeView, nodes, timeWindow, client])
+  }, [activeView, nodeIdsKey, timeWindow, client])
 
   // Suscripción en vivo a /ws/live para actualizar tarjetas, series y eventos en tiempo real.
   useEffect(() => {
@@ -191,7 +242,15 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     }
 
     return client.subscribeLive({
-      onStateChange: setWsState,
+      onStateChange: (nextState) => {
+        const prev = prevWsStateRef.current
+        prevWsStateRef.current = nextState
+        setWsState(nextState)
+        // Al recuperar la conexión WebSocket, recargar /api/nodes y /api/events (#72).
+        if (nextState === 'live' && (prev === 'reconnecting' || prev === 'disconnected')) {
+          setReloadToken((token) => token + 1)
+        }
+      },
       onMessage: (message) => {
         if (message.type === 'statusEvent') {
           setNodes((prev) => {
@@ -241,6 +300,13 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
           return
         }
 
+        // Ignorar muestras atrasadas (p. ej. búfer reenviado tras reconexión del agente) (#72).
+        const prevTs = lastMetricTsByNodeRef.current.get(message.nodeId)
+        if (prevTs !== undefined && message.timestampMs < prevTs) {
+          return
+        }
+        lastMetricTsByNodeRef.current.set(message.nodeId, message.timestampMs)
+
         const { metrics } = message
         setNodes((prev) =>
           prev.map((n) => {
@@ -264,6 +330,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
 
             return {
               ...n,
+              lastHeartbeatMs: Math.max(n.lastHeartbeatMs, message.timestampMs),
               cpuPct: metrics.cpu ? metrics.cpu.totalPct : n.cpuPct,
               ramUsedMb: metrics.memory ? metrics.memory.ramUsedMb : n.ramUsedMb,
               ramUsedPct: metrics.memory ? metrics.memory.ramUsedPct : n.ramUsedPct,
@@ -282,10 +349,14 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
             timestampMs: message.timestampMs,
             value: metrics.cpu.totalPct,
           }
-          setSeriesByNode((prev) => ({
-            ...prev,
-            [message.nodeId]: [...(prev[message.nodeId] ?? []).slice(-299), cpuPoint],
-          }))
+          const cutoffMs = message.timestampMs - OVERVIEW_SPARKLINE_MS
+          setSeriesByNode((prev) => {
+            const existing = (prev[message.nodeId] ?? []).filter((pt) => pt.timestampMs >= cutoffMs)
+            return {
+              ...prev,
+              [message.nodeId]: [...existing.slice(-299), cpuPoint],
+            }
+          })
         }
       },
     })
@@ -293,8 +364,8 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
 
   const activeCount = nodes.filter((node) => node.status === 'active').length
   const inactiveCount = nodes.length - activeCount
-  const liveState: LiveConnectionState =
-    wsState ?? (phase === 'error' ? 'disconnected' : phase === 'loading-nodes' ? 'reconnecting' : 'live')
+  // El estado en vivo proviene exclusivamente del WebSocket; sin suscripción permanece neutro.
+  const liveState: LiveConnectionState = wsState ?? 'idle'
 
   const seriesPointsCount = Object.values(seriesByNode).reduce(
     (acc, points) => acc + points.length,
@@ -312,10 +383,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         activeView={activeView}
         onSelectView={setActiveView}
         timeWindow={timeWindow}
-        onChangeTimeWindow={(nextWindow) => {
-          setPhase('loading-nodes')
-          setTimeWindow(nextWindow)
-        }}
+        onChangeTimeWindow={setTimeWindow}
         liveState={liveState}
       />
 
@@ -354,6 +422,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
             onSelectNode={setSelectedNodeId}
             detail={nodeDetail}
             loading={detailLoading}
+            timeWindow={timeWindow}
           />
         )}
 

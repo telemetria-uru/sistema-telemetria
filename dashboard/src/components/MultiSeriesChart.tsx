@@ -19,11 +19,11 @@ interface MultiSeriesChartProps {
 
 const PALETTE = ['#0f62fe', '#0ea5e9', '#16a34a', '#d97706', '#9333ea', '#e11d48']
 const WIDTH = 420
-const HEIGHT = 148
+const HEIGHT = 156
 const PAD_LEFT = 42
-const PAD_RIGHT = 12
+const PAD_RIGHT = 14
 const PAD_TOP = 14
-const PAD_BOTTOM = 18
+const PAD_BOTTOM = 24
 
 function dashArrayFor(style?: 'solid' | 'dashed' | 'dotted'): string | undefined {
   if (style === 'dashed') {
@@ -35,6 +35,15 @@ function dashArrayFor(style?: 'solid' | 'dashed' | 'dotted'): string | undefined
   return undefined
 }
 
+function formatAxisTime(timestampMs: number, includeSeconds: boolean): string {
+  return new Date(timestampMs).toLocaleTimeString('es-VE', {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(includeSeconds ? { second: '2-digit' } : {}),
+  })
+}
+
 export function MultiSeriesChart({
   title,
   subtitle,
@@ -44,25 +53,42 @@ export function MultiSeriesChart({
   minY = 0,
   maxY,
 }: MultiSeriesChartProps) {
-  const allPoints = series.flatMap((s) => s.points)
   const plotWidth = WIDTH - PAD_LEFT - PAD_RIGHT
   const plotHeight = HEIGHT - PAD_TOP - PAD_BOTTOM
 
-  const rawMax = Math.max(
-    minY + 1,
-    threshold ? threshold.value * 1.25 : 0,
-    ...allPoints.map((p) => p.value),
-  )
+  // Calcular extremos con bucles explícitos para evitar desbordamiento de pila en ventanas de 24 h (#69).
+  let pointCount = 0
+  let rawMax = Math.max(minY + 1, threshold ? threshold.value * 1.25 : 0)
+  let minT = Number.POSITIVE_INFINITY
+  let maxT = Number.NEGATIVE_INFINITY
+
+  for (const s of series) {
+    for (const pt of s.points) {
+      pointCount += 1
+      if (pt.value > rawMax) {
+        rawMax = pt.value
+      }
+      if (pt.timestampMs < minT) {
+        minT = pt.timestampMs
+      }
+      if (pt.timestampMs > maxT) {
+        maxT = pt.timestampMs
+      }
+    }
+  }
+
+  if (pointCount === 0) {
+    minT = 0
+    maxT = 1
+  }
+
   const resolvedMaxY = maxY ?? rawMax
   const ySpan = Math.max(1e-6, resolvedMaxY - minY)
-
-  const timestamps = allPoints.map((p) => p.timestampMs)
-  const minT = timestamps.length > 0 ? Math.min(...timestamps) : 0
-  const maxT = timestamps.length > 0 ? Math.max(...timestamps) : 1
   const tSpan = Math.max(1, maxT - minT)
+  const includeSeconds = tSpan < 10 * 60 * 1000
 
   const projectX = (ts: number) =>
-    timestamps.length <= 1
+    pointCount <= 1 || maxT === minT
       ? PAD_LEFT + plotWidth / 2
       : PAD_LEFT + ((ts - minT) / tSpan) * plotWidth
 
@@ -70,6 +96,17 @@ export function MultiSeriesChart({
     const clamped = Math.min(resolvedMaxY, Math.max(minY, val))
     return PAD_TOP + plotHeight - ((clamped - minY) / ySpan) * plotHeight
   }
+
+  const timeTicks =
+    pointCount > 0 && maxT > minT
+      ? [
+          { ts: minT, x: PAD_LEFT, anchor: 'start' as const },
+          { ts: Math.round((minT + maxT) / 2), x: PAD_LEFT + plotWidth / 2, anchor: 'middle' as const },
+          { ts: maxT, x: WIDTH - PAD_RIGHT, anchor: 'end' as const },
+        ]
+      : pointCount > 0
+        ? [{ ts: minT, x: PAD_LEFT + plotWidth / 2, anchor: 'middle' as const }]
+        : []
 
   return (
     <article className="chart-card">
@@ -81,7 +118,7 @@ export function MultiSeriesChart({
         {threshold && <span className="chart-card__threshold">{threshold.label}</span>}
       </header>
 
-      {allPoints.length === 0 ? (
+      {pointCount === 0 ? (
         <div className="chart-card__empty" role="img" aria-label={`${title}: sin datos`}>
           Sin muestras en la ventana seleccionada
         </div>
@@ -111,6 +148,19 @@ export function MultiSeriesChart({
               </g>
             )
           })}
+
+          {/* Marcas de hora en el eje horizontal (#69) */}
+          {timeTicks.map((tick) => (
+            <text
+              key={`${tick.anchor}-${tick.ts}`}
+              className="chart-svg__axis"
+              x={tick.x}
+              y={HEIGHT - 4}
+              textAnchor={tick.anchor}
+            >
+              {formatAxisTime(tick.ts, includeSeconds)}
+            </text>
+          ))}
 
           {threshold && (
             <line

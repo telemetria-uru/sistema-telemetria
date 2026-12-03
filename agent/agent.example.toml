@@ -1,0 +1,21 @@
+# Configuración del agente. Uso: agente-telemetria /ruta/agent.toml
+
+# Identificador del nodo: letras, números, punto, guion y guion bajo (máx. 64). Debe ser único.
+node_id = "node-1"
+
+# Servicio de ingesta del servidor central.
+server_addr = "http://192.168.10.10:50051"
+
+# Interfaz de la LAN: en ella se capturan las peticiones y se mide la utilización del enlace.
+iface = "eth0"
+
+# Puertos en los que escucha el servicio comercial de este nodo (HTTP/1.1 y gRPC sin TLS).
+# Vacío: sin interceptor de peticiones. Con puertos hace falta el permiso CAP_NET_RAW.
+service_ports = []
+
+# Particiones que se miden. Vacío: todas las respaldadas por un dispositivo (/dev/...).
+mounts = []
+
+# Segundos entre lotes (1 a 10) y lotes que se conservan sin conexión (720 = 1 h con lotes de 5 s).
+batch_interval_s = 5
+buffer_capacity = 720

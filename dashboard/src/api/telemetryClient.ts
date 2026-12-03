@@ -7,6 +7,8 @@ import {
   type NamedSeries,
   type NodeDetailData,
   type NodeOverheadSummary,
+  type NodeStatus,
+  type NodeStatusLogEntry,
   type NodeSummary,
   type OverheadViewData,
   type SeriesPoint,
@@ -15,20 +17,48 @@ import {
   type WsLiveMessage,
 } from '../types/telemetry'
 
+interface ApiStatusEvent {
+  timestampMs: number
+  nodeId: string
+  status: NodeStatus
+  agentVersion?: string
+}
+
 const DEFAULT_API_BASE = '/api'
 
 interface RawMetricPoint {
-  time: string
-  measurement: string
+  time?: string
+  timestampMs?: number
+  measurement?: string
   field: string
   value: number
   tags?: Record<string, string>
 }
 
+function parsePointTimestamp(point: RawMetricPoint): number {
+  if (typeof point.timestampMs === 'number' && !Number.isNaN(point.timestampMs)) {
+    return point.timestampMs
+  }
+  if (typeof point.time === 'string') {
+    return Date.parse(point.time)
+  }
+  return Number.NaN
+}
+
+function formatProtocolLabel(protocol: string): string {
+  if (protocol === 'http1') {
+    return 'HTTP/1.1'
+  }
+  if (protocol === 'grpc') {
+    return 'gRPC'
+  }
+  return protocol
+}
+
 function toSeriesMap(points: RawMetricPoint[], keyFn: (p: RawMetricPoint) => string): Map<string, SeriesPoint[]> {
   const map = new Map<string, SeriesPoint[]>()
   for (const point of points) {
-    const ts = Date.parse(point.time)
+    const ts = parsePointTimestamp(point)
     if (Number.isNaN(ts)) {
       continue
     }
@@ -39,6 +69,9 @@ function toSeriesMap(points: RawMetricPoint[], keyFn: (p: RawMetricPoint) => str
     } else {
       map.set(key, [{ timestampMs: ts, value: point.value }])
     }
+  }
+  for (const list of map.values()) {
+    list.sort((a, b) => a.timestampMs - b.timestampMs)
   }
   return map
 }
@@ -101,18 +134,66 @@ export function createHttpTelemetryClient(baseUrl: string = DEFAULT_API_BASE): T
       }
 
       const bounds = resolveWindowBounds(window)
-      const entries = await Promise.all(
+      const params = new URLSearchParams({
+        var: 'cpu',
+        field: 'usage_pct',
+        core: 'total',
+        from: bounds.from,
+        to: bounds.to,
+      })
+
+      // Usa Promise.allSettled para que el fallo de un nodo no descarte las series de los demás.
+      const results = await Promise.allSettled(
         nodeIds.map(async (nodeId): Promise<[string, SeriesPoint[]]> => {
-          const raw = await fetchMeasurement(nodeId, 'cpu', bounds.from, bounds.to, signal)
-          const totalSeries = toSeriesMap(
-            raw.filter((p) => p.field === 'total_pct'),
-            () => 'total',
-          )
-          return [nodeId, totalSeries.get('total') ?? []]
+          const url = `${normalizedBase}/nodes/${encodeURIComponent(nodeId)}/metrics?${params.toString()}`
+          const response = await fetch(url, { signal })
+          if (!response.ok) {
+            throw new Error(`Failed to fetch metrics for ${nodeId}: HTTP ${response.status}`)
+          }
+          const raw = (await response.json()) as RawMetricPoint[]
+          const points: SeriesPoint[] = []
+          for (const point of raw) {
+            const ts = parsePointTimestamp(point)
+            if (!Number.isNaN(ts)) {
+              points.push({ timestampMs: ts, value: point.value })
+            }
+          }
+          return [nodeId, points]
         }),
       )
 
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError')
+      }
+
+      const entries: Array<[string, SeriesPoint[]]> = []
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
+          entries.push(result.value)
+        }
+      }
+
       return Object.fromEntries(entries)
+    },
+
+    async fetchStatusEvents(signal?: AbortSignal): Promise<NodeStatusLogEntry[]> {
+      const response = await fetch(`${normalizedBase}/events?from=-24h`, { signal })
+      if (!response.ok) {
+        throw new Error(`Failed to fetch status events: HTTP ${response.status}`)
+      }
+      const raw = (await response.json()) as ApiStatusEvent[]
+      return raw.map((ev) => ({
+        id: `${ev.nodeId}-${ev.status}-${ev.timestampMs}`,
+        timestampMs: ev.timestampMs,
+        nodeId: ev.nodeId,
+        status: ev.status,
+        detail:
+          ev.status === 'active'
+            ? ev.agentVersion
+              ? `Nodo activo (agente v${ev.agentVersion})`
+              : 'Nodo activo'
+            : 'Sin latidos (marcado inactivo)',
+      }))
     },
 
     async fetchNodeDetail(
@@ -133,20 +214,38 @@ export function createHttpTelemetryClient(baseUrl: string = DEFAULT_API_BASE): T
           fetchMeasurement(nodeId, 'node_status', from, to, signal),
         ])
 
-      const cpuMap = toSeriesMap(cpuRaw, (p) => p.field)
+      // CPU según Tabla 4.9: field=usage_pct con tag core (`total`, `0`, `1`, ...).
+      const cpuMap = toSeriesMap(
+        cpuRaw.filter((p) => p.field === 'usage_pct' || p.field === 'total_pct' || p.field.startsWith('core_')),
+        (p) => {
+          if (p.tags?.core) {
+            return p.tags.core
+          }
+          if (p.field === 'total_pct') {
+            return 'total'
+          }
+          if (p.field.startsWith('core_') && p.field.endsWith('_pct')) {
+            return p.field.slice(5, -4)
+          }
+          return 'total'
+        },
+      )
       const cpu: NamedSeries[] = []
-      const totalCpu = cpuMap.get('total_pct')
+      const totalCpu = cpuMap.get('total')
       if (totalCpu) {
-        cpu.push({ id: 'total_pct', label: 'total', points: totalCpu, strokeStyle: 'solid' })
+        cpu.push({ id: 'core-total', label: 'total', points: totalCpu, strokeStyle: 'solid' })
       }
-      for (const [field, pts] of cpuMap.entries()) {
-        if (field.startsWith('core_') && field.endsWith('_pct')) {
-          const idx = field.slice(5, -4)
+      const coreKeys = Array.from(cpuMap.keys())
+        .filter((k) => k !== 'total')
+        .sort((a, b) => Number(a) - Number(b))
+      for (const coreKey of coreKeys) {
+        const pts = cpuMap.get(coreKey)
+        if (pts && pts.length > 0) {
           cpu.push({
-            id: field,
-            label: `núcleo ${idx}`,
+            id: `core-${coreKey}`,
+            label: `núcleo ${coreKey}`,
             points: pts,
-            strokeStyle: Number(idx) % 2 === 0 ? 'dashed' : 'dotted',
+            strokeStyle: Number(coreKey) % 2 === 0 ? 'dashed' : 'dotted',
           })
         }
       }
@@ -164,10 +263,10 @@ export function createHttpTelemetryClient(baseUrl: string = DEFAULT_API_BASE): T
         { key: 'swap_used_mb', label: 'swap', strokeStyle: 'dashed' },
       ])
 
-      // Último uso reportado por cada partición montada.
+      // Último uso reportado por cada partición montada (Tabla 4.9: tag `mount`).
       const diskByMount = new Map<string, DiskPartitionMetric>()
       for (const p of diskRaw) {
-        const mount = p.tags?.mount_point ?? '/'
+        const mount = p.tags?.mount ?? p.tags?.mount_point ?? '/'
         const current = diskByMount.get(mount) ?? { mountPoint: mount, usedGb: 0, usedPct: 0 }
         if (p.field === 'used_gb') {
           current.usedGb = p.value
@@ -177,33 +276,118 @@ export function createHttpTelemetryClient(baseUrl: string = DEFAULT_API_BASE): T
         diskByMount.set(mount, current)
       }
 
-      const reqFieldMap = toSeriesMap(reqRaw, (p) => p.field)
-      const latency = seriesFromMap(reqFieldMap, [
-        { key: 'p50_ms', label: 'p50', strokeStyle: 'solid' },
-        { key: 'p95_ms', label: 'p95', strokeStyle: 'dashed' },
-        { key: 'p99_ms', label: 'p99', strokeStyle: 'dotted' },
-      ])
+      // Separar latencia por protocolo (`http1`, `grpc`, ...) para no mezclar líneas (#69).
+      const reqProtocols = Array.from(
+        new Set(reqRaw.map((p) => p.tags?.protocol ?? 'http1')),
+      ).sort()
+      const latencyMap = toSeriesMap(
+        reqRaw.filter((p) => p.field === 'p50_ms' || p.field === 'p95_ms' || p.field === 'p99_ms'),
+        (p) => `${p.tags?.protocol ?? 'http1'}:${p.field}`,
+      )
+      const latency: NamedSeries[] = []
+      const latencyFields: ReadonlyArray<{
+        field: string
+        label: string
+        strokeStyle: 'solid' | 'dashed' | 'dotted'
+      }> = [
+        { field: 'p50_ms', label: 'p50', strokeStyle: 'solid' },
+        { field: 'p95_ms', label: 'p95', strokeStyle: 'dashed' },
+        { field: 'p99_ms', label: 'p99', strokeStyle: 'dotted' },
+      ]
+      for (const protocol of reqProtocols) {
+        const protoLabel = formatProtocolLabel(protocol)
+        for (const lf of latencyFields) {
+          const key = `${protocol}:${lf.field}`
+          const pts = latencyMap.get(key)
+          if (pts && pts.length > 0) {
+            latency.push({
+              id: key,
+              label: `${protoLabel} ${lf.label}`,
+              points: pts,
+              strokeStyle: lf.strokeStyle,
+            })
+          }
+        }
+      }
 
       const throughputMap = toSeriesMap(
         reqRaw.filter((p) => p.field === 'throughput_rps'),
         (p) => p.tags?.protocol ?? 'http1',
       )
-      const throughput = seriesFromMap(throughputMap, [
-        { key: 'http1', label: 'HTTP/1.1', strokeStyle: 'solid' },
-        { key: 'grpc', label: 'gRPC', strokeStyle: 'dashed' },
-      ])
+      const throughput: NamedSeries[] = []
+      for (const [idx, protocol] of reqProtocols.entries()) {
+        const pts = throughputMap.get(protocol)
+        if (pts && pts.length > 0) {
+          throughput.push({
+            id: `throughput-${protocol}`,
+            label: formatProtocolLabel(protocol),
+            points: pts,
+            strokeStyle: idx % 2 === 0 ? 'solid' : 'dashed',
+          })
+        }
+      }
 
-      const errorRate = seriesFromMap(reqFieldMap, [
-        { key: 'error_rate_pct', label: 'tasa de errores', strokeStyle: 'solid', color: '#b91c1c' },
-      ])
+      // Separar tasa de errores por protocolo (#69).
+      const errorRateMap = toSeriesMap(
+        reqRaw.filter((p) => p.field === 'error_rate_pct'),
+        (p) => p.tags?.protocol ?? 'http1',
+      )
+      const errorRate: NamedSeries[] = []
+      const errorColors = ['#b91c1c', '#d97706', '#9333ea']
+      for (const [idx, protocol] of reqProtocols.entries()) {
+        const pts = errorRateMap.get(protocol)
+        if (pts && pts.length > 0) {
+          errorRate.push({
+            id: `error-${protocol}`,
+            label: `${formatProtocolLabel(protocol)} errores`,
+            points: pts,
+            strokeStyle: idx % 2 === 0 ? 'solid' : 'dashed',
+            color: errorColors[idx % errorColors.length],
+          })
+        }
+      }
 
-      const netMap = toSeriesMap(netRaw, (p) => p.field)
-      const network = seriesFromMap(netMap, [
-        { key: 'rx_mbps', label: 'recepción', strokeStyle: 'solid' },
-        { key: 'tx_mbps', label: 'transmisión', strokeStyle: 'dashed' },
-      ])
-      const utilPoints = netMap.get('utilization_pct') ?? []
-      const linkUtilizationPct = utilPoints[utilPoints.length - 1]?.value ?? 0
+      // Separar tráfico de red por interfaz (`iface`) (#69).
+      const netIfaces = Array.from(
+        new Set(netRaw.map((p) => p.tags?.iface ?? 'eth0')),
+      ).sort()
+      const netSeriesMap = toSeriesMap(
+        netRaw.filter((p) => p.field === 'rx_mbps' || p.field === 'tx_mbps'),
+        (p) => `${p.tags?.iface ?? 'eth0'}:${p.field}`,
+      )
+      const network: NamedSeries[] = []
+      for (const iface of netIfaces) {
+        const rxPts = netSeriesMap.get(`${iface}:rx_mbps`)
+        if (rxPts && rxPts.length > 0) {
+          network.push({
+            id: `${iface}:rx_mbps`,
+            label: netIfaces.length > 1 ? `recepción (${iface})` : 'recepción',
+            points: rxPts,
+            strokeStyle: 'solid',
+          })
+        }
+        const txPts = netSeriesMap.get(`${iface}:tx_mbps`)
+        if (txPts && txPts.length > 0) {
+          network.push({
+            id: `${iface}:tx_mbps`,
+            label: netIfaces.length > 1 ? `transmisión (${iface})` : 'transmisión',
+            points: txPts,
+            strokeStyle: 'dashed',
+          })
+        }
+      }
+
+      const utilByIface = toSeriesMap(
+        netRaw.filter((p) => p.field === 'utilization_pct'),
+        (p) => p.tags?.iface ?? 'eth0',
+      )
+      let linkUtilizationPct = 0
+      for (const pts of utilByIface.values()) {
+        const latest = pts[pts.length - 1]
+        if (latest && latest.value > linkUtilizationPct) {
+          linkUtilizationPct = latest.value
+        }
+      }
 
       const overheadMap = toSeriesMap(overheadRaw, (p) => p.field)
       const agentCpu = seriesFromMap(overheadMap, [

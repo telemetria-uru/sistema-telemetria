@@ -35,7 +35,7 @@ export function OverheadView({ windowLabel, data, loading }: OverheadViewProps) 
   const summaries = data?.summaries ?? []
 
   return (
-    <div className="overhead-view" role="tabpanel" aria-label="Overhead del agente">
+    <div className="overhead-view" aria-label="Overhead del agente">
       <section className="events-panel">
         <div className="events-panel__head">
           <h2 className="section-heading">
