@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 hyper-util = { version = "0.1", features = ["tokio"] }
+rustix = { version = "1", default-features = false, features = ["fs", "param", "std"] }
 serde = { version = "1", features = ["derive"] }
 telemetry-proto.workspace = true
 tokio.workspace = true
