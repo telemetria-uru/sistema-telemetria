@@ -40,6 +40,12 @@ fn current_unix_time_ms() -> i64 {
         })
 }
 
+/// Devuelve `true` si el identificador de nodo es no vacío y no contiene caracteres de control.
+pub fn is_valid_node_id(node_id: &str) -> bool {
+    let trimmed = node_id.trim();
+    !trimmed.is_empty() && !node_id.chars().any(char::is_control)
+}
+
 #[tonic::async_trait]
 impl TelemetryService for IngestService {
     type StreamMetricsStream = ReceiverStream<Result<BatchAck, Status>>;
@@ -57,6 +63,13 @@ impl TelemetryService for IngestService {
             while let Some(item) = inbound.next().await {
                 match item {
                     Ok(batch) => {
+                        if !is_valid_node_id(&batch.node_id) {
+                            warn!(
+                                batch_seq = batch.batch_seq,
+                                "dropping metric batch with invalid node_id"
+                            );
+                            continue;
+                        }
                         let batch_seq = batch.batch_seq;
                         info!(
                             node_id = %batch.node_id,
@@ -89,6 +102,12 @@ impl TelemetryService for IngestService {
         request: Request<HeartbeatRequest>,
     ) -> Result<Response<HeartbeatResponse>, Status> {
         let hb = request.into_inner();
+        if !is_valid_node_id(&hb.node_id) {
+            return Err(Status::invalid_argument(
+                "node_id must not be empty or contain control characters",
+            ));
+        }
+
         info!(
             node_id = %hb.node_id,
             agent_version = %hb.agent_version,
@@ -192,6 +211,27 @@ mod tests {
             .into_inner();
 
         assert!(response.server_time_ms > 0);
+        let _ = shutdown_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn heartbeat_rejects_empty_or_control_char_node_id() {
+        let (addr, shutdown_tx) = spawn_test_server().await;
+        let endpoint = format!("http://{addr}");
+        let mut client = TelemetryServiceClient::connect(endpoint).await.unwrap();
+
+        for invalid in ["", "   ", "node-1\nbad"] {
+            let status = client
+                .heartbeat(HeartbeatRequest {
+                    node_id: invalid.into(),
+                    agent_version: "0.1.0".into(),
+                    timestamp_ms: 1_700_000_000_000,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        }
+
         let _ = shutdown_tx.send(());
     }
 }
