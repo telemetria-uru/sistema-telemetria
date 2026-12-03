@@ -58,15 +58,24 @@ impl Aggregator {
     }
 
     /// Devuelve `true` si el lote es repetido para la misma ejecución del agente y debe descartarse.
-    /// Si no es repetido, actualiza el registro de secuencia del nodo.
+    /// Si no es repetido, actualiza la secuencia y reinicia la marca temporal ante reinicios o huecos.
     pub fn is_duplicate(&mut self, batch: &MetricBatch) -> bool {
-        if let Some(&(prev_start, prev_seq)) = self.last_seq.get(&batch.node_id)
-            && prev_start == batch.agent_start_ms
-            && batch.batch_seq <= prev_seq
-        {
-            return true;
+        let mut reset_rate_clock = false;
+
+        if let Some(&(prev_start, prev_seq)) = self.last_seq.get(&batch.node_id) {
+            if prev_start == batch.agent_start_ms && batch.batch_seq <= prev_seq {
+                return true;
+            }
+            // Al reiniciar el agente o faltar lotes intermedios, no se debe dividir la
+            // primera muestra por el hueco acumulado desde el último lote visto.
+            if prev_start != batch.agent_start_ms || batch.batch_seq != prev_seq.saturating_add(1) {
+                reset_rate_clock = true;
+            }
         }
 
+        if reset_rate_clock {
+            self.last_timestamp_ms.remove(&batch.node_id);
+        }
         self.last_seq.insert(
             batch.node_id.clone(),
             (batch.agent_start_ms, batch.batch_seq),
@@ -152,12 +161,19 @@ impl Aggregator {
         let mut live = LiveMetrics::default();
 
         if let Some(cpu) = &sample.cpu {
-            let mut point = MetricPoint::new("cpu", node_id, ts)
-                .with_f64("total_pct", f64::from(cpu.total_pct));
+            // Tabla 4.9: medición `cpu`, tag `core` (`total`, `0`, `1`...) y field `usage_pct`.
+            points.push(
+                MetricPoint::new("cpu", node_id, ts)
+                    .with_tag("core", "total")
+                    .with_f64("usage_pct", f64::from(cpu.total_pct)),
+            );
             for (core_idx, pct) in cpu.per_core_pct.iter().enumerate() {
-                point = point.with_f64(format!("core_{core_idx}_pct"), f64::from(*pct));
+                points.push(
+                    MetricPoint::new("cpu", node_id, ts)
+                        .with_tag("core", core_idx.to_string())
+                        .with_f64("usage_pct", f64::from(*pct)),
+                );
             }
-            points.push(point);
             live.cpu = Some(LiveCpu {
                 total_pct: cpu.total_pct,
                 per_core_pct: cpu.per_core_pct.clone(),
@@ -197,9 +213,10 @@ impl Aggregator {
         for disk in &sample.disks {
             let used_gb = bytes_to_gb(disk.used_bytes);
             let used_pct = ratio_pct(disk.used_bytes, disk.total_bytes);
+            // Tabla 4.9: medición `disk`, tag `mount`.
             points.push(
                 MetricPoint::new("disk", node_id, ts)
-                    .with_tag("mount_point", &disk.mount_point)
+                    .with_tag("mount", &disk.mount_point)
                     .with_f64("used_gb", used_gb)
                     .with_f64("used_pct", used_pct),
             );
@@ -217,10 +234,10 @@ impl Aggregator {
             let tx_bps = (net.tx_bytes as f64 * 8.0) / dt_s;
             let rx_mbps = rx_bps / 1_000_000.0;
             let tx_mbps = tx_bps / 1_000_000.0;
-            // Utilización total del enlace (variable 9) respecto a la capacidad nominal (1 Gbps).
+            // Enlace Ethernet full-duplex: utilización (variable 9) sobre el mayor de ambos sentidos.
             #[allow(clippy::cast_precision_loss)]
             let utilization_pct =
-                (((rx_bps + tx_bps) / self.link_capacity_bps as f64) * 100.0).clamp(0.0, 100.0);
+                ((rx_bps.max(tx_bps) / self.link_capacity_bps as f64) * 100.0).clamp(0.0, 100.0);
 
             points.push(
                 MetricPoint::new("net", node_id, ts)
@@ -396,7 +413,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        // 25_000_000 bytes en 2 s (timestamp 12_000) = 100 Mbps = 10 % de 1 Gbps.
+        // 12_500_000 bytes en cada sentido durante 2 s (timestamp 12_000) = 50 Mbps por sentido.
+        // En enlace full-duplex de 1 Gbps, la utilización es max(50, 50) / 1000 = 5 %.
         let s2 = MetricSample {
             timestamp_ms: 12_000,
             net: vec![NetIfaceStats {
@@ -423,7 +441,43 @@ mod tests {
         };
         assert!((m2.net[0].rx_mbps - 50.0).abs() < 1e-6);
         assert!((m2.net[0].tx_mbps - 50.0).abs() < 1e-6);
-        assert!((m2.net[0].utilization_pct - 10.0).abs() < 1e-6);
+        assert!((m2.net[0].utilization_pct - 5.0).abs() < 1e-6);
+
+        // Tras un reinicio de 20 s (nuevo agent_start_ms), la primera tasa vuelve a usar dt = 1 s.
+        let s_restart = MetricSample {
+            timestamp_ms: 32_000,
+            net: vec![NetIfaceStats {
+                iface: "eth0".into(),
+                rx_bytes: 12_500_000,
+                tx_bytes: 0,
+            }],
+            ..Default::default()
+        };
+        let out_restart = agg
+            .process_batch(&batch("node-1", 2000, 1, vec![s_restart]))
+            .unwrap();
+        let Update::Metrics(m3) = out_restart.live_updates[0].update.as_ref().unwrap() else {
+            panic!("expected LiveMetrics");
+        };
+        assert!((m3.net[0].rx_mbps - 100.0).abs() < 1e-6);
+
+        // Ante un hueco de lotes (batch_seq salta de 1 a 3), también reinicia dt = 1 s.
+        let s_gap = MetricSample {
+            timestamp_ms: 52_000,
+            net: vec![NetIfaceStats {
+                iface: "eth0".into(),
+                rx_bytes: 12_500_000,
+                tx_bytes: 0,
+            }],
+            ..Default::default()
+        };
+        let out_gap = agg
+            .process_batch(&batch("node-1", 2000, 3, vec![s_gap]))
+            .unwrap();
+        let Update::Metrics(m4) = out_gap.live_updates[0].update.as_ref().unwrap() else {
+            panic!("expected LiveMetrics");
+        };
+        assert!((m4.net[0].rx_mbps - 100.0).abs() < 1e-6);
     }
 
     #[test]
@@ -467,7 +521,19 @@ mod tests {
         let out = agg
             .process_batch(&batch("node-1", 1000, 1, vec![sample]))
             .unwrap();
-        assert_eq!(out.points.len(), 4);
+        // 3 puntos de cpu (total, core 0, core 1) + memory + requests + agent_overhead = 6.
+        assert_eq!(out.points.len(), 6);
+        assert_eq!(out.points[0].measurement, "cpu");
+        assert!(
+            out.points[0]
+                .tags
+                .contains(&("node".into(), "node-1".into()))
+        );
+        assert!(
+            out.points[0]
+                .tags
+                .contains(&("core".into(), "total".into()))
+        );
 
         let Update::Metrics(metrics) = out.live_updates[0].update.as_ref().unwrap() else {
             panic!("expected LiveMetrics");

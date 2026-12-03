@@ -35,11 +35,33 @@ fn resolve_live_feed_url() -> String {
         .unwrap_or_else(|| DEFAULT_LIVE_FEED_URL.to_owned())
 }
 
-/// Espera una señal de terminación para cerrar el servidor HTTP de forma ordenada.
+/// Espera `SIGINT` o `SIGTERM` (`docker stop`) para cerrar el servidor HTTP de forma ordenada.
 async fn shutdown_signal() {
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        tracing::error!(error = %err, "failed to install ctrl_c signal handler");
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = match signal(SignalKind::terminate()) {
+            Ok(sig) => sig,
+            Err(err) => {
+                tracing::error!(error = %err, "failed to install SIGTERM handler");
+                let _ = tokio::signal::ctrl_c().await;
+                info!("shutdown signal received, stopping api-consulta");
+                return;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
     }
+
+    #[cfg(not(unix))]
+    {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %err, "failed to install ctrl_c signal handler");
+        }
+    }
+
     info!("shutdown signal received, stopping api-consulta");
 }
 

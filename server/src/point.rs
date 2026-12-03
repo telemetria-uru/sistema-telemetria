@@ -19,12 +19,12 @@ pub struct MetricPoint {
 }
 
 impl MetricPoint {
-    /// Crea un punto asociado a una medición, un nodo y una marca de tiempo en milisegundos.
+    /// Crea un punto asociado a una medición, un nodo (`tag node`, Tabla 4.9) y una marca de tiempo en ms.
     #[must_use]
-    pub fn new(measurement: &'static str, node_id: &str, timestamp_ms: i64) -> Self {
+    pub fn new(measurement: &'static str, node: &str, timestamp_ms: i64) -> Self {
         Self {
             measurement,
-            tags: vec![("node_id".to_owned(), node_id.to_owned())],
+            tags: vec![("node".to_owned(), node.to_owned())],
             fields: Vec::new(),
             timestamp_ms,
         }

@@ -1,6 +1,6 @@
-//! Endpoints REST de `api-consulta` (Figura 4.6, issue #27).
+//! Endpoints REST de `api-consulta` (Figura 4.6, Tabla 4.9, issue #27).
 //!
-//! Expone `GET /api/nodes`, `GET /api/nodes/{id}/metrics` y `GET /api/overhead` en el puerto 8080.
+//! Expone `GET /api/nodes`, `GET /api/nodes/{id}/metrics`, `GET /api/overhead` y `GET /api/events`.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -19,7 +19,9 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, warn};
 
 use crate::flux::{
-    FluxQueryClient, FluxRow, build_node_metrics_query, build_nodes_query, build_overhead_query,
+    FluxQueryClient, FluxRow, build_node_metrics_query, build_nodes_recent_metrics_query,
+    build_nodes_status_query, build_overhead_query, build_prior_node_status_query,
+    build_status_events_query, parse_rfc3339_ms,
 };
 use crate::live_hub::LiveHub;
 
@@ -66,6 +68,17 @@ pub struct NodeSummaryResponse {
     pub throughput_rps: f64,
     pub p95_latency_ms: Option<f64>,
     pub error_rate_pct: f64,
+    pub telemetry_kbps: f64,
+}
+
+/// Evento histórico de estado devuelto por `GET /api/events` (Figura 4.13).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusEventResponse {
+    pub timestamp_ms: i64,
+    pub node_id: String,
+    pub status: String,
+    pub agent_version: String,
 }
 
 /// Punto individual devuelto por `GET /api/nodes/{id}/metrics`.
@@ -100,11 +113,20 @@ pub struct NodeMetricsQuery {
     #[serde(default = "default_from")]
     pub from: String,
     pub to: Option<String>,
+    pub field: Option<String>,
+    pub core: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct OverheadQuery {
     #[serde(default = "default_from")]
+    pub from: String,
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EventsQuery {
+    #[serde(default = "default_events_from")]
     pub from: String,
     pub to: Option<String>,
 }
@@ -115,6 +137,10 @@ fn default_var() -> String {
 
 fn default_from() -> String {
     "-1h".to_owned()
+}
+
+fn default_events_from() -> String {
+    "-24h".to_owned()
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,6 +156,7 @@ pub fn build_router(store: Option<Arc<dyn MetricsStore>>, live_hub: LiveHub) -> 
         .route("/api/nodes", get(nodes_handler))
         .route("/api/nodes/{id}/metrics", get(node_metrics_handler))
         .route("/api/overhead", get(overhead_handler))
+        .route("/api/events", get(events_handler))
         .route("/ws/live", get(ws_live_handler))
         .with_state(state)
 }
@@ -198,12 +225,48 @@ async fn nodes_handler(State(state): State<ApiState>) -> Response {
         );
     };
 
-    let flux = build_nodes_query(store.bucket());
-    match store.query_flux(&flux).await {
-        Ok(rows) => Json(aggregate_node_summaries(&rows)).into_response(),
-        Err(err) => error_response(
+    // Estado en toda la retención (30 d) y métricas actuales en los últimos 5 min.
+    let status_flux = build_nodes_status_query(store.bucket());
+    let recent_flux = build_nodes_recent_metrics_query(store.bucket());
+
+    let (status_res, recent_res) = tokio::join!(
+        store.query_flux(&status_flux),
+        store.query_flux(&recent_flux)
+    );
+
+    match (status_res, recent_res) {
+        (Ok(mut status_rows), Ok(mut recent_rows)) => {
+            status_rows.append(&mut recent_rows);
+            Json(aggregate_node_summaries(&status_rows)).into_response()
+        }
+        (Err(err), _) | (_, Err(err)) => error_response(
             StatusCode::BAD_GATEWAY,
             &format!("failed to query nodes: {err}"),
+        ),
+    }
+}
+
+async fn events_handler(
+    State(state): State<ApiState>,
+    Query(params): Query<EventsQuery>,
+) -> Response {
+    let Some(store) = &state.store else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "influxdb is not configured",
+        );
+    };
+
+    let flux = match build_status_events_query(store.bucket(), &params.from, params.to.as_deref()) {
+        Ok(query) => query,
+        Err(err) => return error_response(StatusCode::BAD_REQUEST, &err.to_string()),
+    };
+
+    match store.query_flux(&flux).await {
+        Ok(rows) => Json(aggregate_status_events(&rows)).into_response(),
+        Err(err) => error_response(
+            StatusCode::BAD_GATEWAY,
+            &format!("failed to query status events: {err}"),
         ),
     }
 }
@@ -226,34 +289,48 @@ async fn node_metrics_handler(
         &params.var,
         &params.from,
         params.to.as_deref(),
+        params.field.as_deref(),
+        params.core.as_deref(),
     ) {
         Ok(query) => query,
         Err(err) => return error_response(StatusCode::BAD_REQUEST, &err.to_string()),
     };
 
-    match store.query_flux(&flux).await {
-        Ok(rows) => {
-            let points: Vec<MetricPointResponse> = rows
-                .into_iter()
-                .filter_map(|row| {
-                    let value = row.value.parse::<f64>().ok()?;
-                    let tags = row.tags.into_iter().collect();
-                    Some(MetricPointResponse {
-                        time: row.time,
-                        measurement: row.measurement,
-                        field: row.field,
-                        value,
-                        tags,
-                    })
-                })
-                .collect();
-            Json(points).into_response()
+    let mut rows = match store.query_flux(&flux).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("failed to query node metrics: {err}"),
+            );
         }
-        Err(err) => error_response(
-            StatusCode::BAD_GATEWAY,
-            &format!("failed to query node metrics: {err}"),
-        ),
+    };
+
+    // Para `node_status`, anteponer el último estado previo a `from` para no dejar el gráfico vacío (#69).
+    if params.var == "node_status"
+        && let Ok(prior_flux) =
+            build_prior_node_status_query(store.bucket(), &node_id, &params.from)
+        && let Ok(mut prior_rows) = store.query_flux(&prior_flux).await
+    {
+        prior_rows.append(&mut rows);
+        rows = prior_rows;
     }
+
+    let points: Vec<MetricPointResponse> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let value = row.value.parse::<f64>().ok()?;
+            let tags = row.tags.into_iter().collect();
+            Some(MetricPointResponse {
+                time: row.time,
+                measurement: row.measurement,
+                field: row.field,
+                value,
+                tags,
+            })
+        })
+        .collect();
+    Json(points).into_response()
 }
 
 async fn overhead_handler(
@@ -285,17 +362,24 @@ fn error_response(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
+fn row_node_tag(row: &FluxRow) -> Option<&str> {
+    row.tags
+        .get("node")
+        .or_else(|| row.tags.get("node_id"))
+        .map(String::as_str)
+}
+
 fn aggregate_node_summaries(rows: &[FluxRow]) -> Vec<NodeSummaryResponse> {
     let mut by_node: BTreeMap<String, NodeSummaryResponse> = BTreeMap::new();
 
     for row in rows {
-        let Some(node_id) = row.tags.get("node_id") else {
+        let Some(node_id) = row_node_tag(row) else {
             continue;
         };
         let entry = by_node
-            .entry(node_id.clone())
+            .entry(node_id.to_owned())
             .or_insert_with(|| NodeSummaryResponse {
-                node_id: node_id.clone(),
+                node_id: node_id.to_owned(),
                 status: "inactive".to_owned(),
                 last_heartbeat_ms: 0,
                 agent_version: String::new(),
@@ -305,21 +389,35 @@ fn aggregate_node_summaries(rows: &[FluxRow]) -> Vec<NodeSummaryResponse> {
                 throughput_rps: 0.0,
                 p95_latency_ms: None,
                 error_rate_pct: 0.0,
+                telemetry_kbps: 0.0,
             });
+
+        // Las métricas recientes reflejan actividad viva; `node_status` porta su propio `last_heartbeat_ms`.
+        if row.measurement != "node_status"
+            && let Some(ts_ms) = parse_rfc3339_ms(&row.time)
+        {
+            entry.last_heartbeat_ms = entry.last_heartbeat_ms.max(ts_ms);
+        }
 
         match (row.measurement.as_str(), row.field.as_str()) {
             ("node_status", "active") => {
-                if row.value == "1" {
-                    entry.status = "active".to_owned();
+                entry.status = if row.value == "1" {
+                    "active".to_owned()
                 } else {
-                    entry.status = "inactive".to_owned();
+                    "inactive".to_owned()
+                };
+            }
+            ("node_status", "last_heartbeat_ms") => {
+                if let Ok(ms) = row.value.parse::<i64>() {
+                    entry.last_heartbeat_ms = entry.last_heartbeat_ms.max(ms);
                 }
             }
             ("node_status", "agent_version") => {
                 entry.agent_version.clone_from(&row.value);
             }
-            ("cpu", "total_pct") => {
-                if let Ok(v) = row.value.parse::<f64>() {
+            ("cpu", "usage_pct") => {
+                let is_total = row.tags.get("core").is_none_or(|core| core == "total");
+                if is_total && let Ok(v) = row.value.parse::<f64>() {
                     entry.cpu_pct = v;
                 }
             }
@@ -348,11 +446,56 @@ fn aggregate_node_summaries(rows: &[FluxRow]) -> Vec<NodeSummaryResponse> {
                     entry.error_rate_pct = entry.error_rate_pct.max(v);
                 }
             }
+            ("agent_overhead", "telemetry_kbps") => {
+                if let Ok(v) = row.value.parse::<f64>() {
+                    entry.telemetry_kbps = v;
+                }
+            }
             _ => {}
         }
     }
 
     by_node.into_values().collect()
+}
+
+fn aggregate_status_events(rows: &[FluxRow]) -> Vec<StatusEventResponse> {
+    let mut by_key: BTreeMap<(i64, String), StatusEventResponse> = BTreeMap::new();
+
+    for row in rows {
+        let Some(node_id) = row_node_tag(row) else {
+            continue;
+        };
+        let Some(ts_ms) = parse_rfc3339_ms(&row.time) else {
+            continue;
+        };
+        let entry = by_key
+            .entry((ts_ms, node_id.to_owned()))
+            .or_insert_with(|| StatusEventResponse {
+                timestamp_ms: ts_ms,
+                node_id: node_id.to_owned(),
+                status: "inactive".to_owned(),
+                agent_version: String::new(),
+            });
+
+        match row.field.as_str() {
+            "active" => {
+                entry.status = if row.value == "1" {
+                    "active".to_owned()
+                } else {
+                    "inactive".to_owned()
+                };
+            }
+            "agent_version" => {
+                entry.agent_version.clone_from(&row.value);
+            }
+            _ => {}
+        }
+    }
+
+    // Más recientes primero.
+    let mut events: Vec<StatusEventResponse> = by_key.into_values().collect();
+    events.sort_by_key(|b| std::cmp::Reverse(b.timestamp_ms));
+    events
 }
 
 fn aggregate_overhead(rows: &[FluxRow]) -> Vec<NodeOverheadResponse> {
@@ -366,13 +509,13 @@ fn aggregate_overhead(rows: &[FluxRow]) -> Vec<NodeOverheadResponse> {
     let mut by_node: BTreeMap<String, Acc> = BTreeMap::new();
 
     for row in rows {
-        let Some(node_id) = row.tags.get("node_id") else {
+        let Some(node_id) = row_node_tag(row) else {
             continue;
         };
         let Ok(value) = row.value.parse::<f64>() else {
             continue;
         };
-        let acc = by_node.entry(node_id.clone()).or_default();
+        let acc = by_node.entry(node_id.to_owned()).or_default();
         match row.field.as_str() {
             "cpu_pct" => acc.cpu.push(value),
             "rss_mb" => acc.ram.push(value),
@@ -441,9 +584,21 @@ mod tests {
     impl MetricsStore for FakeStore {
         fn query_flux<'a>(
             &'a self,
-            _flux: &'a str,
+            flux: &'a str,
         ) -> Pin<Box<dyn Future<Output = Result<Vec<FluxRow>>> + Send + 'a>> {
-            let rows = self.rows.clone();
+            let rows = if flux.contains("node_status") && !flux.contains("memory") {
+                self.rows
+                    .iter()
+                    .filter(|r| r.measurement == "node_status")
+                    .cloned()
+                    .collect()
+            } else {
+                self.rows
+                    .iter()
+                    .filter(|r| r.measurement != "node_status")
+                    .cloned()
+                    .collect()
+            };
             Box::pin(async move { Ok(rows) })
         }
 
@@ -452,9 +607,12 @@ mod tests {
         }
     }
 
-    fn row(measurement: &str, field: &str, value: &str, node_id: &str) -> FluxRow {
+    fn row(measurement: &str, field: &str, value: &str, node: &str) -> FluxRow {
         let mut tags = HashMap::new();
-        tags.insert("node_id".to_owned(), node_id.to_owned());
+        tags.insert("node".to_owned(), node.to_owned());
+        if measurement == "cpu" {
+            tags.insert("core".to_owned(), "total".to_owned());
+        }
         FluxRow {
             time: "2026-12-02T12:00:00Z".to_owned(),
             measurement: measurement.to_owned(),
@@ -465,12 +623,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_nodes_returns_aggregated_node_summaries() {
+    async fn get_nodes_returns_aggregated_summaries_with_real_last_heartbeat() {
         let store = Arc::new(FakeStore {
             rows: vec![
                 row("node_status", "active", "1", "nodo-1"),
                 row("node_status", "agent_version", "0.1.0", "nodo-1"),
-                row("cpu", "total_pct", "31.5", "nodo-1"),
+                row("cpu", "usage_pct", "31.5", "nodo-1"),
                 row("memory", "ram_used_mb", "1024", "nodo-1"),
                 row("memory", "ram_used_pct", "50", "nodo-1"),
             ],
@@ -493,14 +651,16 @@ mod tests {
         assert_eq!(json[0]["nodeId"], "nodo-1");
         assert_eq!(json[0]["status"], "active");
         assert_eq!(json[0]["cpuPct"], 31.5);
+        assert!(json[0]["lastHeartbeatMs"].as_i64().unwrap() > 0);
     }
 
     #[tokio::test]
-    async fn get_node_metrics_rejects_invalid_measurement_with_400() {
+    async fn get_node_metrics_rejects_invalid_measurement_and_inverted_range_with_400() {
         let store = Arc::new(FakeStore { rows: vec![] });
         let app = build_router(Some(store), LiveHub::default());
 
-        let resp = app
+        let resp_var = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/nodes/nodo-1/metrics?var=invalid&from=-5m")
@@ -509,8 +669,46 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(resp_var.status(), StatusCode::BAD_REQUEST);
 
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let resp_range = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/nodes/nodo-1/metrics?var=cpu&from=2026-12-02T12:00:00Z&to=2026-12-02T11:00:00Z")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_range.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn get_events_returns_historical_status_transitions() {
+        let store = Arc::new(FakeStore {
+            rows: vec![
+                row("node_status", "active", "0", "nodo-4"),
+                row("node_status", "agent_version", "0.1.0", "nodo-4"),
+            ],
+        });
+
+        let app = build_router(Some(store), LiveHub::default());
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events?from=-24h")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json[0]["nodeId"], "nodo-4");
+        assert_eq!(json[0]["status"], "inactive");
+        assert!(json[0]["timestampMs"].as_i64().unwrap() > 0);
     }
 
     #[tokio::test]
