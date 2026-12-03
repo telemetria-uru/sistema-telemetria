@@ -16,6 +16,10 @@ tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 protox = "0.10"
 anyhow = "1"
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tokio-stream = "0.1"
 tracing = "0.1"

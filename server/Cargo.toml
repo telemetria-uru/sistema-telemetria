@@ -9,6 +9,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper-util.workspace = true
 telemetry-proto.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tokio-stream = { workspace = true, features = ["net"] }

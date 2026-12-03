@@ -907,6 +907,11 @@ dependencies = [
 name = "server"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper-util",
  "telemetry-proto",
  "tokio",
  "tokio-stream",

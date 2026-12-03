@@ -5,10 +5,11 @@ use std::error::Error;
 use std::net::SocketAddr;
 
 use server::aggregator::{Aggregator, DEFAULT_LINK_CAPACITY_BPS};
+use server::influx::{InfluxConfig, InfluxWriter};
 use server::ingest::IngestService;
 use server::queue::{DEFAULT_INGEST_QUEUE_CAPACITY, IngestQueue};
 use tonic::transport::Server;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use tracing_subscriber::EnvFilter;
 
 /// Dirección de escucha por defecto para `TelemetryService` (puerto 50051).
@@ -87,15 +88,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let link_capacity_bps = resolve_link_capacity_bps()?;
     let (queue, receiver) = IngestQueue::new(queue_capacity);
 
+    let (influx_writer, influx_handle) = match InfluxConfig::from_env() {
+        Some(cfg) => {
+            let (writer, handle) = InfluxWriter::spawn(cfg);
+            (Some(writer), Some(handle))
+        }
+        None => {
+            warn!("INFLUXDB_URL or INFLUXDB_TOKEN not set; running without InfluxDB persistence");
+            (None, None)
+        }
+    };
+
     let aggregator = Aggregator::new(link_capacity_bps);
-    // InfluxWriter (#24) y LiveBroadcaster (#26) se conectarán en este callback.
-    let consumer = tokio::spawn(aggregator.run(receiver, |batch| {
-        debug!(
-            points = batch.points.len(),
-            live_updates = batch.live_updates.len(),
-            "batch aggregated"
-        );
-    }));
+    let consumer = tokio::spawn(async move {
+        let mut agg = aggregator;
+        let mut rx = receiver;
+        while let Some(envelope) = rx.recv().await {
+            if let Some(batch) = agg.process_batch(&envelope.batch) {
+                debug!(
+                    points = batch.points.len(),
+                    live_updates = batch.live_updates.len(),
+                    "batch aggregated"
+                );
+                if let Some(writer) = &influx_writer
+                    && let Err(err) = writer.write(batch.points).await
+                {
+                    warn!(error = %err, "failed to enqueue points to influx writer");
+                }
+            }
+        }
+    });
 
     info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -111,5 +133,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .await?;
 
     let _ = consumer.await;
+    if let Some(handle) = influx_handle {
+        let _ = handle.await;
+    }
     Ok(())
 }
