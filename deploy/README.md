@@ -1,3 +1,40 @@
 # deploy
 
-Docker Compose y configuración de InfluxDB. Se completa en el issue #5. Los secretos van en `.env` o `deploy/secrets/`, que no se versionan.
+Entorno de integración con Docker Compose para el servidor central, InfluxDB y agentes simulados.
+
+## Servicios y puertos
+
+| Servicio | Puerto | Descripción |
+|---|---|---|
+| `influxdb` | `8086` | InfluxDB 2.7 inicializado con bucket `telemetry` y retención de 30 días (Tabla 4.9) |
+| `ingesta-grpc` | `50051` | Servicio gRPC de ingesta y `LiveFeedService` |
+| `api-consulta` | `8080` | API REST y WebSocket `/ws/live` |
+| `agente-simulado-1` / `agente-simulado-2` | — | Agentes simulados conectados a `ingesta-grpc:50051` |
+
+## Uso
+
+1. Copiar la plantilla de variables desde la raíz del repositorio y ajustar los secretos locales (`.env` está excluido de git):
+
+```sh
+cp .env.example .env
+```
+
+2. Validar la configuración de Compose:
+
+```sh
+docker compose --env-file .env -f deploy/docker-compose.yml config
+```
+
+3. Construir y levantar el entorno:
+
+```sh
+docker compose --env-file .env -f deploy/docker-compose.yml up --build
+```
+
+4. Detener y eliminar contenedores (añadir `-v` para borrar el volumen de InfluxDB):
+
+```sh
+docker compose --env-file .env -f deploy/docker-compose.yml down
+```
+
+Los secretos nunca se versionan; deben vivir en `.env` o `deploy/secrets/`.

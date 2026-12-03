@@ -8,7 +8,7 @@ export type TimeWindow =
   | { preset: '5m' | '1h' | '24h' }
   | { preset: 'custom'; from: string; to: string }
 
-export type LiveConnectionState = 'live' | 'reconnecting' | 'disconnected'
+export type LiveConnectionState = 'live' | 'reconnecting' | 'disconnected' | 'idle'
 
 export type NodeStatus = 'active' | 'inactive'
 
@@ -77,12 +77,14 @@ export interface TimeBounds {
 export interface TelemetryClient {
   // Fase 1 de la ruta crítica: estado y valores actuales de los nodos.
   fetchNodes(signal?: AbortSignal): Promise<NodeSummary[]>
-  // Fase 2 de la ruta crítica: series históricas para la ventana seleccionada.
+  // Fase 2 de la ruta crítica: series históricas de CPU (ventana fija de 5 min en vista general).
   fetchSeries(
     nodeIds: string[],
     window: TimeWindow,
     signal?: AbortSignal,
   ): Promise<Record<string, SeriesPoint[]>>
+  // Historial real de transiciones de estado desde la medición `node_status` (/api/events).
+  fetchStatusEvents(signal?: AbortSignal): Promise<NodeStatusLogEntry[]>
   // Detalle completo de un nodo por las tres subdimensiones de la Tabla 4.1 (#31).
   fetchNodeDetail?(
     nodeId: string,

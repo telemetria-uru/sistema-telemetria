@@ -56,7 +56,7 @@ export function OverviewView({
   )
 
   return (
-    <div className="overview" role="tabpanel" aria-label="Vista general">
+    <div className="overview" aria-label="Vista general">
       {nodes.length === 0 ? (
         <section className="view-panel">
           <h2 className="view-panel__title">Sin nodos registrados</h2>
@@ -157,7 +157,7 @@ export function OverviewView({
             </strong>
           </div>
           <div className="kpi-card">
-            <span className="kpi-card__label">Latencia p95 global</span>
+            <span className="kpi-card__label">Latencia p95 máxima</span>
             <strong className="kpi-card__value" data-testid="summary-p95">
               {globalP95Ms !== null ? `${formatDecimal(globalP95Ms)} ms` : '—'}
             </strong>
