@@ -1,12 +1,20 @@
 // Vista general de nodos: tarjetas, resumen del sistema y registro de eventos (Figura 4.13, issue #30).
 
+import type { CSSProperties } from 'react'
 import { Sparkline } from './Sparkline'
-import type { NodeStatusLogEntry, NodeSummary, SeriesPoint } from '../types/telemetry'
+import { SystemTopologyMap } from './SystemTopologyMap'
+import type {
+  LiveConnectionState,
+  NodeStatusLogEntry,
+  NodeSummary,
+  SeriesPoint,
+} from '../types/telemetry'
 
 interface OverviewViewProps {
   nodes: NodeSummary[]
   seriesByNode: Record<string, SeriesPoint[]>
   statusEvents: NodeStatusLogEntry[]
+  liveState?: LiveConnectionState
   onSelectNode: (nodeId: string) => void
 }
 
@@ -26,10 +34,33 @@ function formatDecimal(value: number, digits: number = 1): string {
   return value.toFixed(digits).replace('.', ',')
 }
 
+const NODE_LINE_VARS = [
+  'var(--line-a)',
+  'var(--line-b)',
+  'var(--line-c)',
+  'var(--line-d)',
+  'var(--line-e)',
+]
+
+function nodeLineColor(index: number): string {
+  return NODE_LINE_VARS[index % NODE_LINE_VARS.length] ?? 'var(--line-b)'
+}
+
+function loadLevelClass(pct: number): string {
+  if (pct >= 85) {
+    return 'micro-bar__fill--high'
+  }
+  if (pct >= 70) {
+    return 'micro-bar__fill--elevated'
+  }
+  return ''
+}
+
 export function OverviewView({
   nodes,
   seriesByNode,
   statusEvents,
+  liveState = 'idle',
   onSelectNode,
 }: OverviewViewProps) {
   const activeNodes = nodes.filter((node) => node.status === 'active')
@@ -66,16 +97,24 @@ export function OverviewView({
           </p>
         </section>
       ) : (
-        <section className="node-grid" aria-label="Tarjetas de nodos">
-          {nodes.map((node) => {
+        <>
+          <SystemTopologyMap
+            nodes={nodes}
+            liveState={liveState}
+            onSelectNode={onSelectNode}
+          />
+          <section className="node-grid" aria-label="Tarjetas de nodos">
+          {nodes.map((node, index) => {
             const isActive = node.status === 'active'
             const ramGb = node.ramUsedMb / 1024
             const series = seriesByNode[node.nodeId] ?? []
+            const lineColor = nodeLineColor(index)
 
             return (
               <article
                 key={node.nodeId}
                 className={`node-card ${isActive ? 'node-card--active' : 'node-card--inactive'}`}
+                style={{ '--node-line': isActive ? lineColor : 'var(--hairline-strong)' } as CSSProperties}
               >
                 <button
                   type="button"
@@ -85,7 +124,10 @@ export function OverviewView({
                 >
                   <header className="node-card__header">
                     <div className="node-card__title-row">
-                      <h2 className="node-card__name">{node.nodeId}</h2>
+                      <h2 className="node-card__name">
+                        <span className="station-ring" aria-hidden="true" />
+                        {node.nodeId}
+                      </h2>
                       <span
                         className={`status-badge ${isActive ? 'status-badge--active' : 'status-badge--inactive'}`}
                       >
@@ -95,45 +137,88 @@ export function OverviewView({
                           : `Inactivo desde ${formatClock(node.lastHeartbeatMs)}`}
                       </span>
                     </div>
-                    <p className="node-card__meta">
-                      Último latido: {formatClock(node.lastHeartbeatMs)} · agente{' '}
-                      {node.agentVersion ? `v${node.agentVersion}` : '—'}
-                    </p>
+                    <div className="node-card__meta">
+                      <span>Último latido {formatClock(node.lastHeartbeatMs)}</span>
+                      {node.agentVersion && (
+                        <span className="version-tag mono">v{node.agentVersion}</span>
+                      )}
+                    </div>
                   </header>
 
-                  <dl className="node-card__metrics">
-                    <div className="metric-cell">
-                      <dt>CPU</dt>
-                      <dd>{formatDecimal(node.cpuPct)} %</dd>
+                  {/* Nivel 1: recursos principales con barra de proporción e intensidad semántica */}
+                  <dl className="node-card__primary">
+                    <div className="primary-metric">
+                      <div className="primary-metric__row">
+                        <dt>CPU</dt>
+                        <dd>{formatDecimal(node.cpuPct)} %</dd>
+                      </div>
+                      <div className="micro-bar" aria-hidden="true">
+                        <div
+                          className={`micro-bar__fill ${loadLevelClass(node.cpuPct)}`}
+                          style={{ width: `${Math.min(100, Math.max(0, node.cpuPct))}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="metric-cell">
-                      <dt>RAM</dt>
+                    <div className="primary-metric">
+                      <div className="primary-metric__row">
+                        <dt>RAM</dt>
+                        <dd>
+                          {formatDecimal(ramGb)}
+                          <span className="metric-unit"> GB</span>{' '}
+                          <span className="primary-metric__sub">
+                            ({formatDecimal(node.ramUsedPct, 0)} %)
+                          </span>
+                        </dd>
+                      </div>
+                      <div className="micro-bar" aria-hidden="true">
+                        <div
+                          className={`micro-bar__fill ${loadLevelClass(node.ramUsedPct)}`}
+                          style={{ width: `${Math.min(100, Math.max(0, node.ramUsedPct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  </dl>
+
+                  {/* Nivel 2: tráfico y calidad de respuesta en 3 columnas simétricas */}
+                  <dl className="node-card__secondary">
+                    <div className="secondary-metric">
+                      <dt>Peticiones</dt>
                       <dd>
-                        {formatDecimal(ramGb)} GB · {formatDecimal(node.ramUsedPct, 0)} %
+                        {formatDecimal(node.throughputRps, 0)}
+                        <span className="metric-unit"> req/s</span>
                       </dd>
                     </div>
-                    <div className="metric-cell">
-                      <dt>Peticiones</dt>
-                      <dd>{formatDecimal(node.throughputRps, 0)} req/s</dd>
-                    </div>
-                    <div className="metric-cell">
+                    <div className="secondary-metric">
                       <dt>Latencia p95</dt>
                       <dd>
-                        {node.p95LatencyMs !== null
-                          ? `${formatDecimal(node.p95LatencyMs)} ms`
-                          : '—'}
+                        {node.p95LatencyMs !== null ? (
+                          <>
+                            {formatDecimal(node.p95LatencyMs)}
+                            <span className="metric-unit"> ms</span>
+                          </>
+                        ) : (
+                          <span className="metric-empty">—</span>
+                        )}
                       </dd>
                     </div>
                     <div
-                      className={`metric-cell ${node.errorRatePct >= 1 ? 'metric-cell--warn' : ''}`}
+                      className={`secondary-metric ${node.errorRatePct >= 1 ? 'secondary-metric--warn' : ''}`}
                     >
                       <dt>Errores</dt>
-                      <dd>{formatDecimal(node.errorRatePct)} %</dd>
+                      <dd>
+                        {formatDecimal(node.errorRatePct)}
+                        <span className="metric-unit"> %</span>
+                      </dd>
                     </div>
                   </dl>
 
                   <div className="node-card__chart">
-                    <span className="node-card__chart-label">CPU · últimos 5 min</span>
+                    <div className="node-card__chart-head">
+                      <span className="node-card__chart-label">CPU · últimos 5 min</span>
+                      <span className="node-card__cta" aria-hidden="true">
+                        Ver detalle →
+                      </span>
+                    </div>
                     <Sparkline
                       points={series}
                       label={`Serie de CPU de ${node.nodeId}`}
@@ -144,35 +229,81 @@ export function OverviewView({
               </article>
             )
           })}
-        </section>
+          </section>
+        </>
       )}
 
       <section className="summary-strip" aria-label="Resumen del sistema">
-        <h2 className="section-heading">Resumen del sistema</h2>
+        <div className="summary-strip__head">
+          <h2 className="section-heading">Resumen del sistema</h2>
+          <span className="summary-strip__meta">
+            {activeNodes.length} {activeNodes.length === 1 ? 'nodo activo' : 'nodos activos'}
+          </span>
+        </div>
         <div className="summary-strip__grid">
           <div className="kpi-card">
-            <span className="kpi-card__label">Throughput total</span>
+            <div className="kpi-card__top">
+              <svg className="kpi-card__icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M1.5 8h3l1.75-4.5L9.5 12.5 11.25 8H14.5" />
+              </svg>
+              <span className="kpi-card__label">Throughput total</span>
+            </div>
             <strong className="kpi-card__value" data-testid="summary-throughput">
-              {formatDecimal(totalThroughputRps, 0)} req/s
+              {formatDecimal(totalThroughputRps, 0)}
+              <span className="kpi-card__unit"> req/s</span>
             </strong>
+            <span className="kpi-card__sub">Suma en nodos activos</span>
           </div>
+
           <div className="kpi-card">
-            <span className="kpi-card__label">Latencia p95 máxima</span>
+            <div className="kpi-card__top">
+              <svg className="kpi-card__icon" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6" />
+                <path d="M8 4.8V8l2.2 1.4" />
+              </svg>
+              <span className="kpi-card__label">Latencia p95 máxima</span>
+            </div>
             <strong className="kpi-card__value" data-testid="summary-p95">
-              {globalP95Ms !== null ? `${formatDecimal(globalP95Ms)} ms` : '—'}
+              {globalP95Ms !== null ? (
+                <>
+                  {formatDecimal(globalP95Ms)}
+                  <span className="kpi-card__unit"> ms</span>
+                </>
+              ) : (
+                <span className="kpi-card__empty">—</span>
+              )}
             </strong>
+            <span className="kpi-card__sub">Peor p95 entre nodos</span>
           </div>
-          <div className="kpi-card">
-            <span className="kpi-card__label">Tasa de errores global</span>
+
+          <div className={`kpi-card ${weightedErrorRatePct >= 1 ? 'kpi-card--warn' : ''}`}>
+            <div className="kpi-card__top">
+              <svg className="kpi-card__icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 2.2 14.2 13H1.8L8 2.2Z" />
+                <path d="M8 6.3v3.2" />
+                <circle cx="8" cy="11.3" r="0.5" fill="currentColor" stroke="none" />
+              </svg>
+              <span className="kpi-card__label">Tasa de errores global</span>
+            </div>
             <strong className="kpi-card__value" data-testid="summary-errors">
-              {formatDecimal(weightedErrorRatePct)} %
+              {formatDecimal(weightedErrorRatePct)}
+              <span className="kpi-card__unit"> %</span>
             </strong>
+            <span className="kpi-card__sub">Ponderada por tráfico</span>
           </div>
+
           <div className="kpi-card">
-            <span className="kpi-card__label">Ancho de banda de telemetría</span>
+            <div className="kpi-card__top">
+              <svg className="kpi-card__icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 12.5V9.5M6.3 12.5V7M9.7 12.5V5M13 12.5V3" />
+              </svg>
+              <span className="kpi-card__label">Ancho de banda de telemetría</span>
+            </div>
             <strong className="kpi-card__value" data-testid="summary-bandwidth">
-              {formatDecimal(totalTelemetryKbps)} kbps
+              {formatDecimal(totalTelemetryKbps)}
+              <span className="kpi-card__unit"> kbps</span>
             </strong>
+            <span className="kpi-card__sub">Objetivo &lt; 1 % de 1 Gbps</span>
           </div>
         </div>
       </section>
@@ -181,7 +312,8 @@ export function OverviewView({
         <div className="events-panel__head">
           <h2 className="section-heading">Registro de eventos de estado</h2>
           <span className="events-panel__hint">
-            Al seleccionar una tarjeta se abre la vista de detalle del nodo (Figura 4.14).
+            {statusEvents.length}{' '}
+            {statusEvents.length === 1 ? 'evento' : 'eventos'} · últimas 24 h
           </span>
         </div>
 
@@ -189,9 +321,9 @@ export function OverviewView({
           <table className="events-table">
             <thead>
               <tr>
-                <th scope="col">Hora</th>
-                <th scope="col">Nodo</th>
-                <th scope="col">Evento</th>
+                <th scope="col" className="events-table__col-time">Hora</th>
+                <th scope="col" className="events-table__col-node">Nodo</th>
+                <th scope="col" className="events-table__col-status">Evento</th>
                 <th scope="col">Detalle</th>
               </tr>
             </thead>
@@ -199,25 +331,42 @@ export function OverviewView({
               {statusEvents.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="events-table__empty">
-                    Sin eventos de estado registrados en la sesión.
+                    Sin eventos de estado registrados en las últimas 24 h.
                   </td>
                 </tr>
               ) : (
-                statusEvents.map((event) => (
-                  <tr key={event.id}>
-                    <td className="mono">{formatClock(event.timestampMs)}</td>
-                    <td className="mono">{event.nodeId}</td>
-                    <td>
-                      <span
-                        className={`status-badge ${event.status === 'active' ? 'status-badge--active' : 'status-badge--inactive'}`}
-                      >
-                        <span className="status-badge__dot" aria-hidden="true" />
-                        {event.status === 'active' ? 'Activo' : 'Inactivo'}
-                      </span>
-                    </td>
-                    <td>{event.detail}</td>
-                  </tr>
-                ))
+                statusEvents.map((event) => {
+                  const nodeIdx = nodes.findIndex((n) => n.nodeId === event.nodeId)
+                  const lineColor = nodeIdx >= 0 ? nodeLineColor(nodeIdx) : 'var(--mute)'
+                  return (
+                    <tr key={event.id} className="events-table__row">
+                      <td className="mono events-table__time">{formatClock(event.timestampMs)}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="events-table__node-btn"
+                          onClick={() => onSelectNode(event.nodeId)}
+                        >
+                          <span
+                            className="station-ring station-ring--sm"
+                            style={{ borderColor: lineColor }}
+                            aria-hidden="true"
+                          />
+                          {event.nodeId}
+                        </button>
+                      </td>
+                      <td>
+                        <span
+                          className={`status-badge ${event.status === 'active' ? 'status-badge--active' : 'status-badge--inactive'}`}
+                        >
+                          <span className="status-badge__dot" aria-hidden="true" />
+                          {event.status === 'active' ? 'Activo' : 'Inactivo'}
+                        </span>
+                      </td>
+                      <td className="events-table__detail">{event.detail}</td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>

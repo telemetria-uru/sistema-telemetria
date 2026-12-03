@@ -411,6 +411,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
             nodes={nodes}
             seriesByNode={seriesByNode}
             statusEvents={statusEvents}
+            liveState={liveState}
             onSelectNode={handleOpenNodeDetail}
           />
         )}
