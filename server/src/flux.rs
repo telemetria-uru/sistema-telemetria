@@ -349,13 +349,19 @@ pub fn build_nodes_status_query(bucket: &str) -> String {
 
 /// Consulta Flux para los valores actuales recientes (últimos 5 min) de cada nodo.
 /// Evita que un `p95_ms` de hace horas aparezca como valor actual.
+/// De `telemetry_kbps` trae las 5 últimas muestras (un lote): solo una de ellas contiene el envío.
 #[must_use]
 pub fn build_nodes_recent_metrics_query(bucket: &str) -> String {
     format!(
-        r#"from(bucket: "{bucket}")
+        r#"current = from(bucket: "{bucket}")
   |> range(start: -5m)
-  |> filter(fn: (r) => (r._measurement == "cpu" and r.core == "total") or r._measurement == "memory" or r._measurement == "requests" or r._measurement == "agent_overhead")
-  |> last()"#
+  |> filter(fn: (r) => (r._measurement == "cpu" and r.core == "total") or r._measurement == "memory" or r._measurement == "requests")
+  |> last()
+telemetry = from(bucket: "{bucket}")
+  |> range(start: -5m)
+  |> filter(fn: (r) => r._measurement == "agent_overhead" and r._field == "telemetry_kbps")
+  |> tail(n: 5)
+union(tables: [current, telemetry])"#
     )
 }
 
