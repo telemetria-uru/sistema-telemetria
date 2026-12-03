@@ -2,7 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createHttpTelemetryClient } from './api/telemetryClient'
 import { App } from './App'
-import type { NodeSummary, SeriesPoint, TelemetryClient } from './types/telemetry'
+import { MultiSeriesChart } from './components/MultiSeriesChart'
+import type {
+  NodeDetailData,
+  NodeSummary,
+  SeriesPoint,
+  TelemetryClient,
+} from './types/telemetry'
 
 afterEach(() => {
   cleanup()
@@ -38,6 +44,85 @@ const SAMPLE_NODES: NodeSummary[] = [
   },
 ]
 
+const SAMPLE_DETAIL: NodeDetailData = {
+  cpu: [
+    {
+      id: 'total_pct',
+      label: 'total',
+      points: [
+        { timestampMs: 1_699_999_990_000, value: 22 },
+        { timestampMs: 1_700_000_000_000, value: 24.5 },
+      ],
+    },
+  ],
+  load: [
+    {
+      id: 'load1',
+      label: '1 min',
+      points: [{ timestampMs: 1_700_000_000_000, value: 0.8 }],
+    },
+  ],
+  memory: [
+    {
+      id: 'ram_used_mb',
+      label: 'RAM utilizada',
+      points: [{ timestampMs: 1_700_000_000_000, value: 2048 }],
+    },
+  ],
+  disks: [{ mountPoint: '/', usedGb: 42.3, usedPct: 54.2 }],
+  latency: [
+    {
+      id: 'p95_ms',
+      label: 'p95',
+      points: [{ timestampMs: 1_700_000_000_000, value: 12.4 }],
+    },
+  ],
+  throughput: [
+    {
+      id: 'http1',
+      label: 'HTTP/1.1',
+      points: [{ timestampMs: 1_700_000_000_000, value: 310 }],
+    },
+  ],
+  network: [
+    {
+      id: 'rx_mbps',
+      label: 'recepción',
+      points: [{ timestampMs: 1_700_000_000_000, value: 85 }],
+    },
+  ],
+  linkUtilizationPct: 8.5,
+  errorRate: [
+    {
+      id: 'error_rate_pct',
+      label: 'tasa de errores',
+      points: [{ timestampMs: 1_700_000_000_000, value: 0.2 }],
+    },
+  ],
+  agentCpu: [
+    {
+      id: 'cpu_pct',
+      label: 'CPU agente',
+      points: [{ timestampMs: 1_700_000_000_000, value: 0.7 }],
+    },
+  ],
+  agentRam: [
+    {
+      id: 'rss_mb',
+      label: 'RAM agente',
+      points: [{ timestampMs: 1_700_000_000_000, value: 18.4 }],
+    },
+  ],
+  agentBandwidth: [
+    {
+      id: 'telemetry_kbps',
+      label: 'Telemetría',
+      points: [{ timestampMs: 1_700_000_000_000, value: 14.5 }],
+    },
+  ],
+  nodeStatus: [{ timestampMs: 1_700_000_000_000, value: 1 }],
+}
+
 function createMockClient(
   overrides: Partial<TelemetryClient> = {},
 ): TelemetryClient {
@@ -49,6 +134,7 @@ function createMockClient(
         { timestampMs: 1_700_000_000_000, value: 24.5 },
       ],
     })),
+    fetchNodeDetail: vi.fn(async () => SAMPLE_DETAIL),
     fetchStatusEvents: vi.fn(async () => [
       {
         id: 'nodo-2-inactive-1699999980000',
@@ -212,8 +298,103 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     expect(client.fetchStatusEvents).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Registro de eventos de estado')).toBeTruthy()
 
-    // Clic en tarjeta abre la vista de detalle con el nodo seleccionado.
+    // Clic en tarjeta abre la vista de detalle con el nodo seleccionado y sus 3 secciones (#31).
     fireEvent.click(screen.getByRole('button', { name: 'Abrir detalle de nodo-1' }))
-    expect(screen.getByText('Detalle de nodo · nodo-1')).toBeTruthy()
+    expect((screen.getByLabelText('Seleccionar nodo') as HTMLSelectElement).value).toBe('nodo-1')
+
+    await waitFor(() => {
+      expect(screen.getByText('Recursos de hardware (variables 1 a 5)')).toBeTruthy()
+      expect(screen.getByText('Rendimiento de red (variables 6 a 10)')).toBeTruthy()
+      expect(screen.getByText('Overhead del agente (variables 12 a 14) y estado (11)')).toBeTruthy()
+      expect(screen.getByText('objetivo < 2 %')).toBeTruthy()
+      expect(screen.getByText('objetivo < 50 MB')).toBeTruthy()
+    })
+
+    // Cambiar de nodo en el selector vuelve a solicitar el detalle para nodo-2.
+    fireEvent.change(screen.getByLabelText('Seleccionar nodo'), { target: { value: 'nodo-2' } })
+    await waitFor(() => {
+      expect(client.fetchNodeDetail).toHaveBeenCalledWith(
+        'nodo-2',
+        { preset: '5m' },
+        expect.any(AbortSignal),
+      )
+    })
+  })
+
+  test('fetchNodeDetail separates protocols, interfaces and Table 4.9 tags (#69)', async () => {
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const target = String(url)
+      if (target.includes('var=cpu')) {
+        return new Response(
+          JSON.stringify([
+            { time: '2026-12-01T10:00:00Z', field: 'usage_pct', value: 40, tags: { core: 'total' } },
+            { time: '2026-12-01T10:00:00Z', field: 'usage_pct', value: 60, tags: { core: '0' } },
+          ]),
+          { status: 200 },
+        )
+      }
+      if (target.includes('var=disk')) {
+        return new Response(
+          JSON.stringify([
+            { time: '2026-12-01T10:00:00Z', field: 'used_gb', value: 12.5, tags: { mount: '/data' } },
+            { time: '2026-12-01T10:00:00Z', field: 'used_pct', value: 25.0, tags: { mount: '/data' } },
+          ]),
+          { status: 200 },
+        )
+      }
+      if (target.includes('var=requests')) {
+        return new Response(
+          JSON.stringify([
+            { time: '2026-12-01T10:00:00Z', field: 'p95_ms', value: 200, tags: { protocol: 'http1' } },
+            { time: '2026-12-01T10:00:00Z', field: 'p95_ms', value: 5, tags: { protocol: 'grpc' } },
+            { time: '2026-12-01T10:00:00Z', field: 'error_rate_pct', value: 1.5, tags: { protocol: 'http1' } },
+            { time: '2026-12-01T10:00:00Z', field: 'error_rate_pct', value: 0.1, tags: { protocol: 'grpc' } },
+          ]),
+          { status: 200 },
+        )
+      }
+      if (target.includes('var=net')) {
+        return new Response(
+          JSON.stringify([
+            { time: '2026-12-01T10:00:00Z', field: 'rx_mbps', value: 50, tags: { iface: 'eth0' } },
+            { time: '2026-12-01T10:00:00Z', field: 'rx_mbps', value: 12, tags: { iface: 'eth1' } },
+            { time: '2026-12-01T10:00:00Z', field: 'utilization_pct', value: 5.0, tags: { iface: 'eth0' } },
+          ]),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify([]), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const httpClient = createHttpTelemetryClient('/api')
+    const detail = await httpClient.fetchNodeDetail!('nodo-1', { preset: '1h' })
+
+    expect(detail.cpu.map((s) => s.label)).toEqual(['total', 'núcleo 0'])
+    expect(detail.disks).toEqual([{ mountPoint: '/data', usedGb: 12.5, usedPct: 25 }])
+    expect(detail.latency.map((s) => s.label)).toEqual(['gRPC p95', 'HTTP/1.1 p95'])
+    expect(detail.errorRate.map((s) => s.label)).toEqual(['gRPC errores', 'HTTP/1.1 errores'])
+    expect(detail.network.map((s) => s.label)).toEqual(['recepción (eth0)', 'recepción (eth1)'])
+  })
+
+  test('MultiSeriesChart handles very large series without stack overflow and renders time ticks (#69)', () => {
+    const base = 1_700_000_000_000
+    const largePoints: SeriesPoint[] = []
+    for (let i = 0; i < 150_000; i += 1) {
+      largePoints.push({ timestampMs: base + i * 1000, value: (i % 100) + 0.5 })
+    }
+
+    render(
+      <MultiSeriesChart
+        title="Serie grande 24 h"
+        unit="%"
+        series={[{ id: 'cpu', label: 'total', points: largePoints }]}
+      />,
+    )
+
+    const svg = screen.getByRole('img', { name: 'Serie grande 24 h' })
+    expect(svg).toBeTruthy()
+    // 3 marcas de eje Y + 3 marcas de hora en eje X.
+    expect(svg.querySelectorAll('text.chart-svg__axis').length).toBe(6)
   })
 })

@@ -39,6 +39,36 @@ export interface SeriesPoint {
   value: number
 }
 
+export interface NamedSeries {
+  id: string
+  label: string
+  points: SeriesPoint[]
+  strokeStyle?: 'solid' | 'dashed' | 'dotted'
+  color?: string
+}
+
+export interface DiskPartitionMetric {
+  mountPoint: string
+  usedGb: number
+  usedPct: number
+}
+
+export interface NodeDetailData {
+  cpu: NamedSeries[]
+  load: NamedSeries[]
+  memory: NamedSeries[]
+  disks: DiskPartitionMetric[]
+  latency: NamedSeries[]
+  throughput: NamedSeries[]
+  network: NamedSeries[]
+  linkUtilizationPct: number
+  errorRate: NamedSeries[]
+  agentCpu: NamedSeries[]
+  agentRam: NamedSeries[]
+  agentBandwidth: NamedSeries[]
+  nodeStatus: SeriesPoint[]
+}
+
 export interface TimeBounds {
   from: string
   to: string
@@ -55,6 +85,12 @@ export interface TelemetryClient {
   ): Promise<Record<string, SeriesPoint[]>>
   // Historial real de transiciones de estado desde la medición `node_status` (/api/events).
   fetchStatusEvents(signal?: AbortSignal): Promise<NodeStatusLogEntry[]>
+  // Detalle completo de un nodo por las tres subdimensiones de la Tabla 4.1 (#31).
+  fetchNodeDetail?(
+    nodeId: string,
+    window: TimeWindow,
+    signal?: AbortSignal,
+  ): Promise<NodeDetailData>
 }
 
 const PRESET_DURATION_MS: Record<'5m' | '1h' | '24h', number> = {
