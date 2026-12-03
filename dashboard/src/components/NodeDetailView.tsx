@@ -1,7 +1,13 @@
 // Vista de detalle de un nodo organizada en las tres subdimensiones de la Tabla 4.1 (Figura 4.14, issue #31).
 
 import { MultiSeriesChart } from './MultiSeriesChart'
-import type { NodeDetailData, NodeSummary } from '../types/telemetry'
+import {
+  resolveWindowBounds,
+  type NodeDetailData,
+  type NodeSummary,
+  type SeriesPoint,
+  type TimeWindow,
+} from '../types/telemetry'
 
 interface NodeDetailViewProps {
   nodes: NodeSummary[]
@@ -9,6 +15,52 @@ interface NodeDetailViewProps {
   onSelectNode: (nodeId: string) => void
   detail: NodeDetailData | null
   loading: boolean
+  timeWindow?: TimeWindow
+}
+
+// Extiende el último estado conocido hasta el final de la ventana para evitar gráficos vacíos (#69).
+function buildNodeStatusSeries(
+  rawPoints: SeriesPoint[],
+  currentNode: NodeSummary,
+  window: TimeWindow,
+): SeriesPoint[] {
+  const bounds = resolveWindowBounds(window)
+  const fromMs = Date.parse(bounds.from)
+  const toMs = Date.parse(bounds.to)
+
+  if (rawPoints.length === 0) {
+    const val = currentNode.status === 'active' ? 1 : 0
+    return [
+      { timestampMs: fromMs, value: val },
+      { timestampMs: toMs, value: val },
+    ]
+  }
+
+  const sorted = [...rawPoints].sort((a, b) => a.timestampMs - b.timestampMs)
+  const result: SeriesPoint[] = []
+  let priorPoint: SeriesPoint | undefined
+
+  for (const pt of sorted) {
+    if (pt.timestampMs < fromMs) {
+      priorPoint = pt
+    } else {
+      if (priorPoint && result.length === 0) {
+        result.push({ timestampMs: fromMs, value: priorPoint.value })
+      }
+      result.push(pt)
+    }
+  }
+
+  if (result.length === 0 && priorPoint) {
+    result.push({ timestampMs: fromMs, value: priorPoint.value })
+  }
+
+  const last = result[result.length - 1]
+  if (last && last.timestampMs < toMs) {
+    result.push({ timestampMs: toMs, value: last.value })
+  }
+
+  return result
 }
 
 function formatClock(timestampMs: number): string {
@@ -29,13 +81,14 @@ export function NodeDetailView({
   onSelectNode,
   detail,
   loading,
+  timeWindow = { preset: '5m' },
 }: NodeDetailViewProps) {
   const currentNode =
     nodes.find((node) => node.nodeId === selectedNodeId) ?? nodes[0] ?? null
 
   if (!currentNode) {
     return (
-      <section className="view-panel" role="tabpanel" aria-label="Detalle de nodo">
+      <section className="view-panel" aria-label="Detalle de nodo">
         <h2 className="view-panel__title">Detalle de nodo</h2>
         <p className="view-panel__hint">No hay nodos disponibles para inspeccionar.</p>
       </section>
@@ -43,9 +96,18 @@ export function NodeDetailView({
   }
 
   const isActive = currentNode.status === 'active'
+  const diskSubtitle =
+    detail && detail.disks.length > 0
+      ? detail.disks.map((disk) => disk.mountPoint).join(' · ')
+      : 'Particiones reportadas por el nodo'
+  const statusSeriesPoints = buildNodeStatusSeries(
+    detail?.nodeStatus ?? [],
+    currentNode,
+    timeWindow,
+  )
 
   return (
-    <div className="detail-view" role="tabpanel" aria-label="Detalle de nodo">
+    <div className="detail-view" aria-label="Detalle de nodo">
       <section className="detail-header">
         <label className="detail-header__selector">
           <span>Nodo</span>
@@ -101,7 +163,7 @@ export function NodeDetailView({
             <header className="chart-card__head">
               <div>
                 <h3 className="chart-card__title">Almacenamiento por partición (%)</h3>
-                <p className="chart-card__subtitle">/ · /var · /home</p>
+                <p className="chart-card__subtitle">{diskSubtitle}</p>
               </div>
             </header>
             {!detail || detail.disks.length === 0 ? (
@@ -186,18 +248,14 @@ export function NodeDetailView({
             title="Estado del nodo (variable 11)"
             subtitle="1 = activo · 0 = inactivo en la ventana"
             unit=""
-            series={
-              detail && detail.nodeStatus.length > 0
-                ? [
-                    {
-                      id: 'status',
-                      label: 'activo / inactivo',
-                      points: detail.nodeStatus,
-                      color: '#15803d',
-                    },
-                  ]
-                : []
-            }
+            series={[
+              {
+                id: 'status',
+                label: 'activo / inactivo',
+                points: statusSeriesPoints,
+                color: '#15803d',
+              },
+            ]}
             maxY={1}
           />
         </div>
