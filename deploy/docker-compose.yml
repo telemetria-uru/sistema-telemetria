@@ -102,6 +102,19 @@ services:
     volumes:
       - ./agent-sim-2.toml:/etc/telemetry/agent.toml:ro
 
+  dashboard:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.dashboard
+    ports:
+      - "${DASHBOARD_PORT:-3000}:80"
+    depends_on:
+      api-consulta:
+        condition: service_started
+    networks:
+      - telemetry-net
+    restart: unless-stopped
+
 networks:
   telemetry-net:
     driver: bridge

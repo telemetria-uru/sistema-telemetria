@@ -1,0 +1,14 @@
+# Imagen multi-etapa para el dashboard web (Vite + nginx, Tabla 4.6 etapa 5).
+FROM node:24-alpine AS builder
+WORKDIR /app
+
+COPY dashboard/package.json dashboard/package-lock.json ./
+RUN npm ci
+
+COPY dashboard/ ./
+RUN npm run build
+
+FROM nginx:1.27-alpine AS runtime
+COPY deploy/nginx.dashboard.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/dist /usr/share/nginx/html
+EXPOSE 80
