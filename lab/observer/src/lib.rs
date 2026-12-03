@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use tokio::time::{MissedTickBehavior, interval};
 
 /// Encabezado de columnas del CSV de salida.
@@ -23,6 +23,7 @@ pub struct ObserverConfig {
     pub node_id: String,
     pub interval: Duration,
     pub duration: Option<Duration>,
+    /// Puerto remoto del servidor central; `None` omite la lectura de sockets de red.
     pub server_port: Option<u16>,
 }
 
@@ -35,26 +36,36 @@ pub struct ProcessSample {
     pub cpu_pct: f64,
     pub rss_bytes: u64,
     pub rss_mb: f64,
-    pub tx_bytes_delta: u64,
-    pub rx_bytes_delta: u64,
-    pub telemetry_kbps: f64,
+    pub tx_bytes_delta: Option<u64>,
+    pub rx_bytes_delta: Option<u64>,
+    pub telemetry_kbps: Option<f64>,
 }
 
 impl ProcessSample {
-    /// Formatea la muestra como una fila CSV.
+    /// Formatea la muestra como una fila CSV; los campos de red ausentes quedan vacíos.
     #[must_use]
     pub fn to_csv_row(&self) -> String {
+        let tx = self
+            .tx_bytes_delta
+            .map_or_else(String::new, |v| v.to_string());
+        let rx = self
+            .rx_bytes_delta
+            .map_or_else(String::new, |v| v.to_string());
+        let kbps = self
+            .telemetry_kbps
+            .map_or_else(String::new, |v| format!("{v:.4}"));
+
         format!(
-            "{},{},{},{:.4},{},{:.4},{},{},{:.4}",
+            "{},{},{},{:.4},{},{:.4},{},{},{}",
             self.timestamp_ms,
             self.node_id,
             self.pid,
             self.cpu_pct,
             self.rss_bytes,
             self.rss_mb,
-            self.tx_bytes_delta,
-            self.rx_bytes_delta,
-            self.telemetry_kbps,
+            tx,
+            rx,
+            kbps,
         )
     }
 }
@@ -167,26 +178,24 @@ fn extract_ss_counter(detail: &str, key: &str) -> Option<u64> {
     None
 }
 
-/// Suma `bytes_sent` y `bytes_received` de la salida de `ss -tinp` para el PID y puerto dados.
+/// Suma `bytes_sent` y `bytes_received` de `ss -tinp` para el PID y puerto dados.
+/// Devuelve `None` si no se encontró ningún socket visible para ese proceso.
 #[must_use]
-pub fn parse_ss_socket_bytes(output: &str, pid: u32, server_port: Option<u16>) -> NetTotals {
+pub fn parse_ss_socket_bytes(output: &str, pid: u32, server_port: u16) -> Option<NetTotals> {
     let lines: Vec<&str> = output.lines().collect();
     let mut totals = NetTotals::default();
+    let mut matched = false;
     let mut idx = 0;
 
     while idx < lines.len() {
         let header = lines[idx];
         let matches_pid = header_matches_pid(header, pid);
-        let matches_port = match server_port {
-            None => true,
-            Some(port) => {
-                // La columna 4 de `ss -tinp` es el extremo remoto (ej. 192.168.10.10:50051).
-                let peer = header.split_whitespace().nth(4).unwrap_or("");
-                peer.ends_with(&format!(":{port}"))
-            }
-        };
+        // La columna 4 de `ss -tinp` es el extremo remoto (ej. 192.168.10.10:50051).
+        let peer = header.split_whitespace().nth(4).unwrap_or("");
+        let matches_port = peer.ends_with(&format!(":{server_port}"));
 
         if matches_pid && matches_port {
+            matched = true;
             if let Some(detail) = lines.get(idx + 1) {
                 if let Some(sent) = extract_ss_counter(detail, "bytes_sent:") {
                     totals.tx_bytes = totals.tx_bytes.saturating_add(sent);
@@ -201,7 +210,7 @@ pub fn parse_ss_socket_bytes(output: &str, pid: u32, server_port: Option<u16>) -
         }
     }
 
-    totals
+    matched.then_some(totals)
 }
 
 /// Calcula el incremento de bytes manejando reconexiones de sockets sin subdesbordar.
@@ -249,23 +258,25 @@ pub fn find_pid_by_name(process_name: &str, proc_root: &Path) -> Result<Option<u
 }
 
 /// Consulta los contadores TCP del proceso invocando `ss -tinp` sin intérprete de comandos.
-fn read_ss_net_totals(pid: u32, server_port: Option<u16>) -> NetTotals {
-    let Ok(output) = Command::new("ss").arg("-tinp").output() else {
-        return NetTotals::default();
-    };
+fn read_ss_net_totals(pid: u32, server_port: u16) -> Result<Option<NetTotals>> {
+    let output = Command::new("ss")
+        .arg("-tinp")
+        .output()
+        .context("failed to execute `ss -tinp` (is iproute2 installed?)")?;
     if !output.status.success() {
-        return NetTotals::default();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "`ss -tinp` exited with {}: {}",
+            output.status,
+            stderr.trim()
+        );
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_ss_socket_bytes(&stdout, pid, server_port)
+    Ok(parse_ss_socket_bytes(&stdout, pid, server_port))
 }
 
-/// Lee ticks del proceso, ticks totales del sistema, RSS en bytes y totales de red.
-pub fn read_process_snapshot(
-    pid: u32,
-    server_port: Option<u16>,
-    proc_root: &Path,
-) -> Result<(u64, u64, u64, NetTotals)> {
+/// Lee ticks del proceso, ticks totales del sistema y RSS en bytes desde `/proc`.
+fn read_proc_cpu_and_rss(pid: u32, proc_root: &Path) -> Result<(u64, u64, u64)> {
     let pid_dir = proc_root.join(pid.to_string());
     let proc_stat = fs::read_to_string(pid_dir.join("stat"))
         .with_context(|| format!("failed to read /proc/{pid}/stat"))?;
@@ -277,9 +288,8 @@ pub fn read_process_snapshot(
     let proc_ticks = parse_proc_pid_stat(&proc_stat)?;
     let total_ticks = parse_system_cpu_total(&sys_stat)?;
     let rss_bytes = parse_proc_status_rss_bytes(&proc_status)?;
-    let net_totals = read_ss_net_totals(pid, server_port);
 
-    Ok((proc_ticks, total_ticks, rss_bytes, net_totals))
+    Ok((proc_ticks, total_ticks, rss_bytes))
 }
 
 fn current_unix_time_ms() -> u64 {
@@ -288,8 +298,11 @@ fn current_unix_time_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Ejecuta el muestreo a periodo fijo y escribe cada muestra en `output` hasta completar
-/// `config.duration`, recibir `shutdown` o finalizar el proceso observado.
+/// Ejecuta el muestreo a periodo fijo y escribe cada muestra en `output`.
+///
+/// Si `config.server_port` está definido, exige que el socket del proceso sea visible al inicio
+/// (para evitar registrar ceros silenciosos por falta de permisos). Si el proceso observado termina
+/// antes de completar `config.duration`, devuelve un error.
 pub async fn observe_process<W, F>(
     config: &ObserverConfig,
     output: &mut W,
@@ -300,11 +313,24 @@ where
     F: Future<Output = ()>,
 {
     let proc_root = Path::new("/proc");
+    let (mut prev_proc_ticks, mut prev_total_ticks, _) =
+        read_proc_cpu_and_rss(config.pid, proc_root)?;
+
+    // Valida visibilidad de sockets al arrancar para no registrar ceros falsos por permisos.
+    let mut prev_net: Option<NetTotals> = match config.server_port {
+        Some(port) => match read_ss_net_totals(config.pid, port)? {
+            Some(totals) => Some(totals),
+            None => bail!(
+                "no TCP socket visible via `ss -tinp` for pid={} on port={port} \
+                 (verify the agent is connected and run with the same user or CAP_NET_ADMIN)",
+                config.pid
+            ),
+        },
+        None => None,
+    };
+
     writeln!(output, "{CSV_HEADER}")?;
     output.flush()?;
-
-    let (mut prev_proc_ticks, mut prev_total_ticks, _, mut prev_net) =
-        read_process_snapshot(config.pid, config.server_port, proc_root)?;
 
     let start = Instant::now();
     let mut prev_instant = start;
@@ -326,12 +352,29 @@ where
         let now = Instant::now();
         let dt_s = now.duration_since(prev_instant).as_secs_f64().max(1e-6);
 
-        let Ok((curr_proc_ticks, curr_total_ticks, rss_bytes, curr_net)) =
-            read_process_snapshot(config.pid, config.server_port, proc_root)
-        else {
-            // El proceso observado terminó durante la ventana.
-            break;
-        };
+        let (curr_proc_ticks, curr_total_ticks, rss_bytes) =
+            match read_proc_cpu_and_rss(config.pid, proc_root) {
+                Ok(snapshot) => snapshot,
+                Err(err) => {
+                    if let Some(limit) = config.duration {
+                        let elapsed = now.duration_since(start);
+                        if elapsed < limit {
+                            bail!(
+                                "observed process pid={} exited after {:.1}s before completing \
+                                 requested duration of {:.1}s: {err}",
+                                config.pid,
+                                elapsed.as_secs_f64(),
+                                limit.as_secs_f64()
+                            );
+                        }
+                        break;
+                    }
+                    bail!(
+                        "observed process pid={} exited unexpectedly: {err}",
+                        config.pid
+                    );
+                }
+            };
 
         let cpu_pct = compute_cpu_pct(
             prev_proc_ticks,
@@ -339,9 +382,31 @@ where
             prev_total_ticks,
             curr_total_ticks,
         );
-        let (tx_bytes_delta, rx_bytes_delta) = compute_net_delta(prev_net, curr_net);
-        #[allow(clippy::cast_precision_loss)]
-        let telemetry_kbps = (tx_bytes_delta as f64 * 8.0) / (dt_s * 1000.0);
+
+        // Si `ss` falla o no ve el socket a mitad de ventana, deja los campos de red vacíos.
+        let (tx_bytes_delta, rx_bytes_delta, telemetry_kbps) = match config.server_port {
+            Some(port) => match read_ss_net_totals(config.pid, port) {
+                Ok(Some(curr_net)) => {
+                    let result = match prev_net {
+                        Some(prev) => {
+                            let (tx_delta, rx_delta) = compute_net_delta(prev, curr_net);
+                            #[allow(clippy::cast_precision_loss)]
+                            let kbps = (tx_delta as f64 * 8.0) / (dt_s * 1000.0);
+                            (Some(tx_delta), Some(rx_delta), Some(kbps))
+                        }
+                        None => (None, None, None),
+                    };
+                    prev_net = Some(curr_net);
+                    result
+                }
+                Ok(None) | Err(_) => {
+                    prev_net = None;
+                    (None, None, None)
+                }
+            },
+            None => (None, None, None),
+        };
+
         #[allow(clippy::cast_precision_loss)]
         let rss_mb = rss_bytes as f64 / (1024.0 * 1024.0);
 
@@ -363,7 +428,6 @@ where
         samples_written += 1;
         prev_proc_ticks = curr_proc_ticks;
         prev_total_ticks = curr_total_ticks;
-        prev_net = curr_net;
         prev_instant = now;
 
         if let Some(limit) = config.duration
@@ -408,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_ss_socket_bytes_filters_by_pid_and_server_port() {
+    fn parse_ss_socket_bytes_filters_by_pid_and_returns_none_when_missing() {
         let sample_ss = [
             "State  Recv-Q Send-Q Local Address:Port   Peer Address:Port Process",
             r#"ESTAB  0      0      10.0.0.2:48210       10.0.0.10:50051   users:(("agente-telemetr",pid=1234,fd=7))"#,
@@ -420,13 +484,33 @@ mod tests {
         ]
         .join("\n");
 
-        let totals = parse_ss_socket_bytes(&sample_ss, 1234, Some(50051));
         assert_eq!(
-            totals,
-            NetTotals {
+            parse_ss_socket_bytes(&sample_ss, 1234, 50051),
+            Some(NetTotals {
                 tx_bytes: 8192,
                 rx_bytes: 1024,
-            }
+            })
+        );
+        // Sin socket visible para ese PID/puerto devuelve None (nunca 0).
+        assert_eq!(parse_ss_socket_bytes(&sample_ss, 9999, 50051), None);
+    }
+
+    #[test]
+    fn csv_row_leaves_missing_network_fields_empty() {
+        let sample = ProcessSample {
+            timestamp_ms: 1_000,
+            node_id: "nodo-1".into(),
+            pid: 42,
+            cpu_pct: 1.25,
+            rss_bytes: 1_048_576,
+            rss_mb: 1.0,
+            tx_bytes_delta: None,
+            rx_bytes_delta: None,
+            telemetry_kbps: None,
+        };
+        assert_eq!(
+            sample.to_csv_row(),
+            "1000,nodo-1,42,1.2500,1048576,1.0000,,,"
         );
     }
 
@@ -462,13 +546,56 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "current_thread")]
-    async fn observe_current_process_writes_valid_csv() {
+    async fn observe_fails_at_startup_when_socket_is_not_visible() {
         let config = ObserverConfig {
             pid: std::process::id(),
             node_id: "test-node".to_owned(),
             interval: Duration::from_millis(50),
             duration: Some(Duration::from_millis(120)),
             server_port: Some(50051),
+        };
+        let mut buffer = Vec::new();
+        let err = observe_process(&config, &mut buffer, std::future::pending())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no TCP socket visible"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn observe_returns_error_when_target_exits_before_duration() {
+        let mut child = Command::new("sleep").arg("0.08").spawn().unwrap();
+        let child_pid = child.id();
+        let reap = tokio::task::spawn_blocking(move || {
+            let _ = child.wait();
+        });
+
+        let config = ObserverConfig {
+            pid: child_pid,
+            node_id: "test-node".to_owned(),
+            interval: Duration::from_millis(30),
+            duration: Some(Duration::from_secs(5)),
+            server_port: None,
+        };
+        let mut buffer = Vec::new();
+        let result = observe_process(&config, &mut buffer, std::future::pending()).await;
+        let _ = reap.await;
+
+        assert!(
+            result.is_err(),
+            "observer must fail if target exits before duration completes"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn observe_current_process_without_net_writes_valid_csv() {
+        let config = ObserverConfig {
+            pid: std::process::id(),
+            node_id: "test-node".to_owned(),
+            interval: Duration::from_millis(50),
+            duration: Some(Duration::from_millis(120)),
+            server_port: None,
         };
 
         let mut buffer = Vec::new();
@@ -489,6 +616,9 @@ mod tests {
             assert_eq!(cols[2].parse::<u32>().unwrap(), std::process::id());
             assert!(cols[3].parse::<f64>().unwrap() >= 0.0);
             assert!(cols[4].parse::<u64>().unwrap() > 0);
+            assert_eq!(cols[6], "");
+            assert_eq!(cols[7], "");
+            assert_eq!(cols[8], "");
         }
     }
 }

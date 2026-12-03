@@ -18,6 +18,7 @@ Options:
   --process-name <NAME>        Process name in /proc/<pid>/comm (default: agente-telemetria)
   --node-id <ID>               Node identifier in CSV rows (default: local-node)
   --server-port <PORT>         Remote server TCP port for network filter (default: 50051)
+  --no-net                     Skip TCP socket inspection (CPU and RSS only)
   --interval-ms <MS>           Sampling period in milliseconds (default: 1000)
   --duration-s <SECONDS>       Optional observation window duration in seconds
   --output <PATH>              Output CSV file path (default: stdout)
@@ -77,6 +78,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
             "--server-port" => {
                 let raw = args.next().context("missing value for --server-port")?;
                 parsed.server_port = Some(raw.parse().context("invalid --server-port")?);
+            }
+            "--no-net" => {
+                parsed.server_port = None;
             }
             "--interval-ms" => {
                 let raw = args.next().context("missing value for --interval-ms")?;
