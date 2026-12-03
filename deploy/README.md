@@ -38,3 +38,7 @@ docker compose --env-file .env -f deploy/docker-compose.yml down
 ```
 
 Los secretos nunca se versionan; deben vivir en `.env` o `deploy/secrets/`.
+
+## Laboratorio (Fase 4)
+
+En [aws/](aws/README.md) están los scripts para crear, desplegar y borrar el laboratorio en AWS (issue #37).

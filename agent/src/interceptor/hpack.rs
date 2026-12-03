@@ -482,6 +482,8 @@ mod tests {
     /// Compara con una implementación independiente, campo a campo y con la misma tabla dinámica.
     fn assert_same_as_reference(blocks: &[Vec<u8>], same_errors: bool) {
         let (mut ours, mut reference) = (Decoder::default(), loona_hpack::Decoder::new());
+        // Sin el mismo límite, la referencia acepta tablas que nuestro decodificador rechaza a propósito.
+        reference.set_max_allowed_table_size(MAX_TABLE_SIZE);
         for block in blocks {
             let result = decode(&mut ours, block);
             let Ok(expected) = reference.decode(block) else {
@@ -496,6 +498,19 @@ mod tests {
                 .collect();
             assert_eq!(result.as_ref(), Ok(&expected), "block {block:02x?}");
         }
+    }
+
+    #[test]
+    fn table_size_above_the_limit_is_an_error() {
+        let resize = |size| {
+            let mut block = Vec::new();
+            encode_int(&mut block, 0x20, 5, size);
+            block.push(0x88);
+            block
+        };
+        assert!(decode(&mut Decoder::default(), &resize(MAX_TABLE_SIZE)).is_ok());
+        assert!(decode(&mut Decoder::default(), &resize(MAX_TABLE_SIZE + 1)).is_err());
+        assert_same_as_reference(&[resize(MAX_TABLE_SIZE + 1)], true);
     }
 
     proptest! {

@@ -1,0 +1,221 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "Laboratorio de la Fase 4 (issue #37) - servidor central y cinco nodos en una red privada."
+
+Parameters:
+  PublicKey:
+    Type: String
+    Description: Clave SSH publica para entrar a las maquinas.
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: Imagen de Ubuntu 24.04. lab.sh la fija al crear, para que no cambie entre actualizaciones.
+  Size:
+    Type: String
+    Default: full
+    AllowedValues: [full, mini]
+    Description: full = servidor y cinco nodos. mini = servidor y nodo-5, para ensayos.
+  AutoStopMinutes:
+    Type: Number
+    Default: 240
+    MinValue: 10
+    MaxValue: 1440
+    Description: Cada maquina se apaga sola este tiempo despues de encenderse.
+
+Conditions:
+  Full: !Equals [!Ref Size, full]
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: telemetria-lab}]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  # Todas las máquinas en la misma subred y zona: es la "red local" del laboratorio.
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      # La IP pública solo sirve para salir a internet a instalar paquetes: ningún puerto entra por ella.
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: telemetria-lab}]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref RouteTable
+
+  # SSH entra solo por este punto de acceso, que exige credenciales de AWS.
+  EndpointGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Punto de acceso SSH del laboratorio
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: 10.20.0.0/24}
+
+  ServerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Servidor central
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 22, ToPort: 22, SourceSecurityGroupId: !Ref EndpointGroup}
+        - {IpProtocol: tcp, FromPort: 50051, ToPort: 50051, SourceSecurityGroupId: !Ref NodeGroup}
+
+  NodeGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Nodos cliente
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 22, ToPort: 22, SourceSecurityGroupId: !Ref EndpointGroup}
+        # El servicio comercial reparte sus piezas entre los nodos, y la carga llega desde la misma red.
+        - {IpProtocol: tcp, FromPort: 1024, ToPort: 65535, CidrIp: 10.20.0.0/24}
+
+  Endpoint:
+    Type: AWS::EC2::InstanceConnectEndpoint
+    Properties:
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [!Ref EndpointGroup]
+      PreserveClientIp: false
+
+  KeyPair:
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyName: telemetria-lab
+      PublicKeyMaterial: !Ref PublicKey
+
+  # Configuración común: disco cifrado, metadatos solo con IMDSv2 y apagado automático en cada arranque.
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        KeyName: !Ref KeyPair
+        InstanceInitiatedShutdownBehavior: stop
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}
+        UserData:
+          Fn::Base64: !Sub |
+            #cloud-config
+            write_files:
+              - path: /etc/systemd/system/lab-autostop.service
+                content: |
+                  [Unit]
+                  Description=Stop this machine ${AutoStopMinutes} minutes after boot
+                  [Service]
+                  Type=oneshot
+                  ExecStart=/usr/sbin/shutdown -h +${AutoStopMinutes}
+                  [Install]
+                  WantedBy=multi-user.target
+            runcmd:
+              - systemctl daemon-reload
+              - systemctl enable --now lab-autostop.service
+
+  Server:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref LaunchTemplate, Version: !GetAtt LaunchTemplate.LatestVersionNumber}
+      InstanceType: m7i-flex.large
+      SubnetId: !Ref Subnet
+      PrivateIpAddress: 10.20.0.10
+      SecurityGroupIds: [!Ref ServerGroup]
+      BlockDeviceMappings:
+        - {DeviceName: /dev/sda1, Ebs: {VolumeSize: 30, VolumeType: gp3, Encrypted: true}}
+      Tags: [{Key: Name, Value: servidor}]
+
+  Node1:
+    Type: AWS::EC2::Instance
+    Condition: Full
+    DependsOn: DefaultRoute
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref LaunchTemplate, Version: !GetAtt LaunchTemplate.LatestVersionNumber}
+      InstanceType: c7i-flex.large
+      SubnetId: !Ref Subnet
+      PrivateIpAddress: 10.20.0.11
+      SecurityGroupIds: [!Ref NodeGroup]
+      BlockDeviceMappings:
+        - {DeviceName: /dev/sda1, Ebs: {VolumeSize: 16, VolumeType: gp3, Encrypted: true}}
+      Tags: [{Key: Name, Value: nodo-1}]
+
+  Node2:
+    Type: AWS::EC2::Instance
+    Condition: Full
+    DependsOn: DefaultRoute
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref LaunchTemplate, Version: !GetAtt LaunchTemplate.LatestVersionNumber}
+      InstanceType: t3.small
+      SubnetId: !Ref Subnet
+      PrivateIpAddress: 10.20.0.12
+      SecurityGroupIds: [!Ref NodeGroup]
+      BlockDeviceMappings:
+        - {DeviceName: /dev/sda1, Ebs: {VolumeSize: 16, VolumeType: gp3, Encrypted: true}}
+      Tags: [{Key: Name, Value: nodo-2}]
+
+  Node3:
+    Type: AWS::EC2::Instance
+    Condition: Full
+    DependsOn: DefaultRoute
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref LaunchTemplate, Version: !GetAtt LaunchTemplate.LatestVersionNumber}
+      InstanceType: t3.small
+      SubnetId: !Ref Subnet
+      PrivateIpAddress: 10.20.0.13
+      SecurityGroupIds: [!Ref NodeGroup]
+      BlockDeviceMappings:
+        - {DeviceName: /dev/sda1, Ebs: {VolumeSize: 16, VolumeType: gp3, Encrypted: true}}
+      Tags: [{Key: Name, Value: nodo-3}]
+
+  Node4:
+    Type: AWS::EC2::Instance
+    Condition: Full
+    DependsOn: DefaultRoute
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref LaunchTemplate, Version: !GetAtt LaunchTemplate.LatestVersionNumber}
+      InstanceType: t3.micro
+      SubnetId: !Ref Subnet
+      PrivateIpAddress: 10.20.0.14
+      SecurityGroupIds: [!Ref NodeGroup]
+      BlockDeviceMappings:
+        - {DeviceName: /dev/sda1, Ebs: {VolumeSize: 16, VolumeType: gp3, Encrypted: true}}
+      Tags: [{Key: Name, Value: nodo-4}]
+
+  Node5:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref LaunchTemplate, Version: !GetAtt LaunchTemplate.LatestVersionNumber}
+      InstanceType: t3.micro
+      SubnetId: !Ref Subnet
+      PrivateIpAddress: 10.20.0.15
+      SecurityGroupIds: [!Ref NodeGroup]
+      BlockDeviceMappings:
+        - {DeviceName: /dev/sda1, Ebs: {VolumeSize: 16, VolumeType: gp3, Encrypted: true}}
+      Tags: [{Key: Name, Value: nodo-5}]
