@@ -49,7 +49,8 @@ impl NodeRegistry {
                 node_id: node_id.to_owned(),
                 last_seen: now,
                 last_heartbeat_ms: 0,
-                status: NodeStatus::Active,
+                // Solo record_heartbeat decide la transición a Active para no omitir el evento inicial.
+                status: NodeStatus::Inactive,
                 last_batch_seq: batch_seq,
                 agent_version: String::new(),
             });

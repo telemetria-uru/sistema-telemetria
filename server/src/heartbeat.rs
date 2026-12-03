@@ -20,6 +20,8 @@ pub const DEFAULT_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Capacidad del canal de eventos hacia la tarea de vigilancia.
 const MONITOR_CHANNEL_CAPACITY: usize = 256;
+/// Capacidad de la cola desacoplada para persistir `node_status` sin bloquear el monitor.
+const STATUS_PERSIST_CAPACITY: usize = 256;
 
 #[derive(Debug)]
 struct ResetCommand {
@@ -37,8 +39,9 @@ pub struct HeartbeatMonitor {
 impl HeartbeatMonitor {
     /// Inicia la tarea de vigilancia de plazos por nodo y devuelve el manejador y su `JoinHandle`.
     ///
-    /// Cada transición `Active`/`Inactive` escribe `node_status` en `influx_writer` (si está
-    /// presente) e invoca `on_status_event` con el `LiveUpdate` correspondiente.
+    /// Cada transición `Active`/`Inactive` publica primero el evento en vivo (`on_status_event`)
+    /// y encola la escritura de `node_status` hacia `influx_writer` sin bloquear el bucle de
+    /// detección ante eventuales bloqueos de la base de datos.
     #[must_use]
     pub fn spawn<F>(
         registry: Arc<NodeRegistry>,
@@ -50,10 +53,11 @@ impl HeartbeatMonitor {
         F: FnMut(LiveUpdate) + Send + 'static,
     {
         let (tx, rx) = mpsc::channel(MONITOR_CHANNEL_CAPACITY);
+        let status_sink = influx_writer.map(spawn_status_persister);
         let handle = tokio::spawn(run_monitor_loop(
             registry,
             timeout,
-            influx_writer,
+            status_sink,
             on_status_event,
             rx,
         ));
@@ -73,10 +77,23 @@ impl HeartbeatMonitor {
     }
 }
 
+/// Tarea dedicada que reenvía puntos `node_status` a `InfluxWriter` sin bloquear `HeartbeatMonitor`.
+fn spawn_status_persister(writer: InfluxWriter) -> mpsc::Sender<MetricPoint> {
+    let (tx, mut rx) = mpsc::channel::<MetricPoint>(STATUS_PERSIST_CAPACITY);
+    tokio::spawn(async move {
+        while let Some(point) = rx.recv().await {
+            if let Err(err) = writer.write(vec![point]).await {
+                warn!(error = %err, "failed to persist node_status point");
+            }
+        }
+    });
+    tx
+}
+
 async fn run_monitor_loop<F>(
     registry: Arc<NodeRegistry>,
     timeout: Duration,
-    influx_writer: Option<InfluxWriter>,
+    status_sink: Option<mpsc::Sender<MetricPoint>>,
     mut on_status_event: F,
     mut rx: mpsc::Receiver<ResetCommand>,
 ) where
@@ -101,10 +118,10 @@ async fn run_monitor_loop<F>(
                                     &registry,
                                     timeout,
                                     &mut deadlines,
-                                    influx_writer.as_ref(),
+                                    status_sink.as_ref(),
                                     &mut on_status_event,
                                     cmd,
-                                ).await;
+                                );
                             }
                             None => break,
                         }
@@ -113,9 +130,9 @@ async fn run_monitor_loop<F>(
                         expire_due_nodes(
                             &registry,
                             &mut deadlines,
-                            influx_writer.as_ref(),
+                            status_sink.as_ref(),
                             &mut on_status_event,
-                        ).await;
+                        );
                     }
                 }
             }
@@ -125,11 +142,10 @@ async fn run_monitor_loop<F>(
                         &registry,
                         timeout,
                         &mut deadlines,
-                        influx_writer.as_ref(),
+                        status_sink.as_ref(),
                         &mut on_status_event,
                         cmd,
-                    )
-                    .await;
+                    );
                 }
                 None => break,
             },
@@ -139,11 +155,11 @@ async fn run_monitor_loop<F>(
     info!("heartbeat monitor stopped");
 }
 
-async fn handle_reset<F>(
+fn handle_reset<F>(
     registry: &NodeRegistry,
     timeout: Duration,
     deadlines: &mut HashMap<String, Instant>,
-    influx_writer: Option<&InfluxWriter>,
+    status_sink: Option<&mpsc::Sender<MetricPoint>>,
     on_status_event: &mut F,
     cmd: ResetCommand,
 ) where
@@ -155,14 +171,14 @@ async fn handle_reset<F>(
         registry.record_heartbeat(&cmd.node_id, &cmd.agent_version, cmd.heartbeat_ms);
     if became_active {
         info!(node_id = %state.node_id, "node became active");
-        emit_status_change(&state, cmd.heartbeat_ms, influx_writer, on_status_event).await;
+        emit_status_change(&state, cmd.heartbeat_ms, status_sink, on_status_event);
     }
 }
 
-async fn expire_due_nodes<F>(
+fn expire_due_nodes<F>(
     registry: &NodeRegistry,
     deadlines: &mut HashMap<String, Instant>,
-    influx_writer: Option<&InfluxWriter>,
+    status_sink: Option<&mpsc::Sender<MetricPoint>>,
     on_status_event: &mut F,
 ) where
     F: FnMut(LiveUpdate),
@@ -179,15 +195,15 @@ async fn expire_due_nodes<F>(
         deadlines.remove(&node_id);
         if let Some(state) = registry.set_status(&node_id, NodeStatus::Inactive) {
             warn!(node_id = %state.node_id, "heartbeat deadline expired, node marked inactive");
-            emit_status_change(&state, event_ms, influx_writer, on_status_event).await;
+            emit_status_change(&state, event_ms, status_sink, on_status_event);
         }
     }
 }
 
-async fn emit_status_change<F>(
+fn emit_status_change<F>(
     state: &NodeState,
     timestamp_ms: i64,
-    influx_writer: Option<&InfluxWriter>,
+    status_sink: Option<&mpsc::Sender<MetricPoint>>,
     on_status_event: &mut F,
 ) where
     F: FnMut(LiveUpdate),
@@ -197,17 +213,7 @@ async fn emit_status_change<F>(
         NodeStatus::Inactive => (0_u64, ProtoNodeStatus::Inactive),
     };
 
-    if let Some(writer) = influx_writer {
-        let mut point = MetricPoint::new("node_status", &state.node_id, timestamp_ms)
-            .with_u64("active", active_flag);
-        if !state.agent_version.is_empty() {
-            point = point.with_text("agent_version", &state.agent_version);
-        }
-        if let Err(err) = writer.write(vec![point]).await {
-            warn!(node_id = %state.node_id, error = %err, "failed to write node_status point");
-        }
-    }
-
+    // 1. Publicar primero en vivo: la detección de nodos inactivos no puede quedar detenida por InfluxDB.
     let update = LiveUpdate {
         node_id: state.node_id.clone(),
         timestamp_ms,
@@ -218,6 +224,26 @@ async fn emit_status_change<F>(
         })),
     };
     on_status_event(update);
+
+    // 2. Persistir de forma no bloqueante en la cola dedicada de `node_status`.
+    if let Some(sink) = status_sink {
+        let mut point = MetricPoint::new("node_status", &state.node_id, timestamp_ms)
+            .with_u64("active", active_flag)
+            .with_u64(
+                "last_heartbeat_ms",
+                u64::try_from(state.last_heartbeat_ms).unwrap_or(0),
+            );
+        if !state.agent_version.is_empty() {
+            point = point.with_text("agent_version", &state.agent_version);
+        }
+        if let Err(err) = sink.try_send(point) {
+            warn!(
+                node_id = %state.node_id,
+                error = %err,
+                "status persistence queue full or closed; live event was still published"
+            );
+        }
+    }
 }
 
 fn current_unix_time_ms() -> i64 {
@@ -229,6 +255,8 @@ fn current_unix_time_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::influx::InfluxConfig;
+    use tokio::net::TcpListener;
     use tokio::sync::mpsc as test_mpsc;
     use tokio::time::{sleep, timeout};
 
@@ -236,6 +264,9 @@ mod tests {
     async fn marks_node_inactive_on_timeout_and_recovers_on_new_heartbeat() {
         let registry = Arc::new(NodeRegistry::new());
         let (events_tx, mut events_rx) = test_mpsc::unbounded_channel::<LiveUpdate>();
+
+        // Simula touch previo al primer latido: el primer heartbeat debe seguir emitiendo Active.
+        registry.touch("node-3", 1);
 
         let (monitor, handle) = HeartbeatMonitor::spawn(
             Arc::clone(&registry),
@@ -292,5 +323,55 @@ mod tests {
 
         drop(monitor);
         handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn detection_is_not_blocked_when_influxdb_hangs() {
+        // Servidor TCP que acepta conexiones y nunca responde (simula InfluxDB colgado).
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stalled_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+
+        let mut cfg = InfluxConfig::new(format!("http://{addr}"), "org", "bucket", "token");
+        cfg.max_points = 1;
+        cfg.request_timeout = Duration::from_secs(30);
+        let (writer, writer_handle) = InfluxWriter::spawn(cfg);
+
+        let registry = Arc::new(NodeRegistry::new());
+        let (events_tx, mut events_rx) = test_mpsc::unbounded_channel::<LiveUpdate>();
+        let (monitor, monitor_handle) = HeartbeatMonitor::spawn(
+            Arc::clone(&registry),
+            Duration::from_millis(60),
+            Some(writer),
+            move |update| {
+                let _ = events_tx.send(update);
+            },
+        );
+
+        monitor.reset("node-9".into(), "0.1.0".into(), 1_000).await;
+        let ev1 = timeout(Duration::from_millis(200), events_rx.recv())
+            .await
+            .expect("Active event must not block on stalled InfluxDB")
+            .unwrap();
+        assert_eq!(ev1.node_id, "node-9");
+
+        let ev2 = timeout(Duration::from_millis(300), events_rx.recv())
+            .await
+            .expect("Inactive event must still fire on time while InfluxDB is stalled")
+            .unwrap();
+        let Some(Update::StatusEvent(se2)) = ev2.update else {
+            panic!("expected StatusEvent");
+        };
+        assert_eq!(se2.status, ProtoNodeStatus::Inactive as i32);
+
+        drop(monitor);
+        monitor_handle.await.unwrap();
+        writer_handle.abort();
+        stalled_task.abort();
     }
 }
