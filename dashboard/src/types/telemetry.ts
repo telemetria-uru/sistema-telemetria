@@ -26,6 +26,14 @@ export interface NodeSummary {
   telemetryKbps?: number
 }
 
+export interface NodeStatusLogEntry {
+  id: string
+  timestampMs: number
+  nodeId: string
+  status: NodeStatus
+  detail: string
+}
+
 export interface SeriesPoint {
   timestampMs: number
   value: number
@@ -39,12 +47,14 @@ export interface TimeBounds {
 export interface TelemetryClient {
   // Fase 1 de la ruta crítica: estado y valores actuales de los nodos.
   fetchNodes(signal?: AbortSignal): Promise<NodeSummary[]>
-  // Fase 2 de la ruta crítica: series históricas para la ventana seleccionada.
+  // Fase 2 de la ruta crítica: series históricas de CPU (ventana fija de 5 min en vista general).
   fetchSeries(
     nodeIds: string[],
     window: TimeWindow,
     signal?: AbortSignal,
   ): Promise<Record<string, SeriesPoint[]>>
+  // Historial real de transiciones de estado desde la medición `node_status` (/api/events).
+  fetchStatusEvents(signal?: AbortSignal): Promise<NodeStatusLogEntry[]>
 }
 
 const PRESET_DURATION_MS: Record<'5m' | '1h' | '24h', number> = {

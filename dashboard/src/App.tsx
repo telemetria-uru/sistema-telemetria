@@ -1,11 +1,13 @@
-// Estructura principal del dashboard: barra superior, selector de ventana y carga en dos fases (#29).
+// Estructura principal del dashboard: barra superior, selector de ventana y vistas (#29 y #30).
 
 import { useEffect, useMemo, useState } from 'react'
 import { defaultTelemetryClient } from './api/telemetryClient'
+import { OverviewView } from './components/OverviewView'
 import { TopBar } from './components/TopBar'
 import type {
   DashboardView,
   LiveConnectionState,
+  NodeStatusLogEntry,
   NodeSummary,
   SeriesPoint,
   TelemetryClient,
@@ -30,16 +32,21 @@ function formatWindowLabel(window: TimeWindow): string {
   return labels[window.preset]
 }
 
+// Ventana fija de 5 min para los mini-gráficos de CPU en la vista general (Figura 4.13).
+const OVERVIEW_SPARKLINE_WINDOW: TimeWindow = { preset: '5m' }
+
 export function App({ client = defaultTelemetryClient }: AppProps) {
   const [activeView, setActiveView] = useState<DashboardView>('overview')
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [timeWindow, setTimeWindow] = useState<TimeWindow>({ preset: '5m' })
   const [nodes, setNodes] = useState<NodeSummary[]>([])
   const [nodesLoaded, setNodesLoaded] = useState(false)
   const [seriesByNode, setSeriesByNode] = useState<Record<string, SeriesPoint[]>>({})
+  const [statusEvents, setStatusEvents] = useState<NodeStatusLogEntry[]>([])
   const [phase, setPhase] = useState<LoadPhase>('loading-nodes')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  // Fase 1 de la ruta crítica (#29): estado y valores actuales de los nodos (una sola vez al montar).
+  // Fase 1 de la ruta crítica (#29): estado actual de los nodos y eventos reales de node_status.
   useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
@@ -52,9 +59,20 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         }
 
         setNodes(fetchedNodes)
+        setSelectedNodeId((prev) => prev ?? fetchedNodes[0]?.nodeId ?? null)
         setNodesLoaded(true)
         setErrorMessage(null)
         setPhase('loading-series')
+
+        // Carga el historial real de transiciones desde /api/events sin bloquear las tarjetas.
+        try {
+          const events = await client.fetchStatusEvents(controller.signal)
+          if (!cancelled) {
+            setStatusEvents(events)
+          }
+        } catch {
+          // Si /api/events falla temporalmente, conservar las tarjetas ya renderizadas.
+        }
       } catch (err) {
         if (cancelled || controller.signal.aborted) {
           return
@@ -82,7 +100,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     [nodes],
   )
 
-  // Fase 2 de la ruta crítica: series históricas para la ventana seleccionada sin reconsultar /api/nodes.
+  // Fase 2 de la ruta crítica: mini-gráficos de CPU siempre sobre los últimos 5 min (Figura 4.13).
   useEffect(() => {
     if (!nodesLoaded) {
       return
@@ -93,7 +111,11 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
 
     async function loadSeries() {
       try {
-        const fetchedSeries = await client.fetchSeries(nodeIds, timeWindow, controller.signal)
+        const fetchedSeries = await client.fetchSeries(
+          nodeIds,
+          OVERVIEW_SPARKLINE_WINDOW,
+          controller.signal,
+        )
         if (cancelled) {
           return
         }
@@ -114,7 +136,7 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
       cancelled = true
       controller.abort()
     }
-  }, [client, nodesLoaded, nodeIdsKey, timeWindow])
+  }, [client, nodesLoaded, nodeIdsKey])
 
   const activeCount = nodes.filter((node) => node.status === 'active').length
   const inactiveCount = nodes.length - activeCount
@@ -126,18 +148,18 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     0,
   )
 
+  const handleOpenNodeDetail = (nodeId: string) => {
+    setSelectedNodeId(nodeId)
+    setActiveView('detail')
+  }
+
   return (
     <div className="app-shell">
       <TopBar
         activeView={activeView}
         onSelectView={setActiveView}
         timeWindow={timeWindow}
-        onChangeTimeWindow={(nextWindow) => {
-          if (nodesLoaded) {
-            setPhase('loading-series')
-          }
-          setTimeWindow(nextWindow)
-        }}
+        onChangeTimeWindow={setTimeWindow}
         liveState={liveState}
       />
 
@@ -161,18 +183,19 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
         </section>
 
         {activeView === 'overview' && (
-          <section className="view-panel" aria-label="Vista general">
-            <h2 className="view-panel__title">Vista general de nodos</h2>
-            <p className="view-panel__hint">
-              Contenedor preparado para tarjetas de nodos, resumen del sistema y registro de eventos
-              (Figura 4.13 · issue #30).
-            </p>
-          </section>
+          <OverviewView
+            nodes={nodes}
+            seriesByNode={seriesByNode}
+            statusEvents={statusEvents}
+            onSelectNode={handleOpenNodeDetail}
+          />
         )}
 
         {activeView === 'detail' && (
           <section className="view-panel" aria-label="Detalle de nodo">
-            <h2 className="view-panel__title">Detalle de nodo</h2>
+            <h2 className="view-panel__title">
+              Detalle de nodo{selectedNodeId ? ` · ${selectedNodeId}` : ''}
+            </h2>
             <p className="view-panel__hint">
               Contenedor preparado para hardware, rendimiento de red y overhead por nodo (Figura
               4.14 · issue #31).
