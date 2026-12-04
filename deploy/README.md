@@ -1,6 +1,6 @@
 # deploy
 
-Entorno de integración con Docker Compose para el servidor central, InfluxDB y agentes simulados.
+Entorno de integración con Docker Compose: servidor central, InfluxDB, tablero y agentes simulados.
 
 ## Servicios y puertos
 
@@ -9,6 +9,7 @@ Entorno de integración con Docker Compose para el servidor central, InfluxDB y 
 | `influxdb` | `8086` | InfluxDB 2.7 inicializado con bucket `telemetry` y retención de 30 días (Tabla 4.9) |
 | `ingesta-grpc` | `50051` | Servicio gRPC de ingesta y `LiveFeedService` |
 | `api-consulta` | `8080` | API REST y WebSocket `/ws/live` |
+| `dashboard` | `3000` | Tablero web, que también reenvía `/api` y `/ws` a `api-consulta` |
 | `agente-simulado-1` / `agente-simulado-2` | — | Agentes simulados conectados a `ingesta-grpc:50051` |
 
 ## Uso
