@@ -102,6 +102,7 @@ impl Aggregator {
             output.points.append(&mut points);
             output.live_updates.push(live_update);
         }
+        average_live_telemetry(&mut output.live_updates);
 
         Some(output)
     }
@@ -318,6 +319,26 @@ impl Aggregator {
         };
 
         (points, live_update)
+    }
+}
+
+/// El agente envía un lote cada varios segundos, así que casi todas las muestras registran 0 bytes enviados.
+/// El valor en vivo es la media del lote; los puntos que se guardan conservan el valor de cada muestra.
+fn average_live_telemetry(updates: &mut [LiveUpdate]) {
+    let mut overheads: Vec<&mut LiveOverhead> = updates
+        .iter_mut()
+        .filter_map(|u| match u.update.as_mut() {
+            Some(Update::Metrics(m)) => m.overhead.as_mut(),
+            _ => None,
+        })
+        .collect();
+    if overheads.is_empty() {
+        return;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let mean = overheads.iter().map(|o| o.telemetry_kbps).sum::<f64>() / overheads.len() as f64;
+    for overhead in &mut overheads {
+        overhead.telemetry_kbps = mean;
     }
 }
 
@@ -552,5 +573,39 @@ mod tests {
         let overhead = metrics.overhead.as_ref().unwrap();
         assert!((overhead.rss_mb - 20.0).abs() < 1e-6);
         assert!((overhead.telemetry_kbps - 8.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn live_telemetry_is_the_batch_mean_and_stored_points_keep_each_sample() {
+        let mut agg = Aggregator::default();
+        // Solo la primera muestra coincide con el envío del lote anterior.
+        let samples = (0..5)
+            .map(|i| MetricSample {
+                timestamp_ms: 10_000 + i * 1_000,
+                agent: Some(AgentSelfStats {
+                    telemetry_tx_bytes: if i == 0 { 1_000 } else { 0 },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .collect();
+        let out = agg
+            .process_batch(&batch("node-1", 1000, 1, samples))
+            .unwrap();
+
+        for update in &out.live_updates {
+            let Some(Update::Metrics(metrics)) = update.update.as_ref() else {
+                panic!("expected LiveMetrics");
+            };
+            let kbps = metrics.overhead.as_ref().unwrap().telemetry_kbps;
+            assert!((kbps - 1.6).abs() < 1e-6, "{kbps}");
+        }
+        let stored: Vec<String> = out
+            .points
+            .iter()
+            .map(|p| format!("{:?}", p.fields))
+            .collect();
+        assert!(stored[0].contains("8.0"), "{stored:?}");
+        assert!(!stored[4].contains("1.6"), "{stored:?}");
     }
 }

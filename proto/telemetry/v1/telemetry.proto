@@ -195,6 +195,7 @@ message LiveRequests {
 message LiveOverhead {
   double cpu_pct = 1;
   double rss_mb = 2;
+  // Media del lote: el agente solo envía una vez por lote.
   double telemetry_kbps = 3;
 }
 
