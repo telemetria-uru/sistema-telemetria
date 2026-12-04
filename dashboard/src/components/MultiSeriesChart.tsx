@@ -1,6 +1,6 @@
 // Gráfico SVG multiserie reutilizable con línea de umbral opcional (Figuras 4.14 y 4.15).
 
-import type { NamedSeries } from '../types/telemetry'
+import type { NamedSeries, SeriesPoint } from '../types/telemetry'
 
 interface ThresholdLine {
   value: number
@@ -15,6 +15,17 @@ interface MultiSeriesChartProps {
   threshold?: ThresholdLine
   minY?: number
   maxY?: number
+  // La leyenda muestra la media de la ventana en vez del último valor (series que son 0 casi siempre).
+  legendMean?: boolean
+}
+
+function legendValue(points: SeriesPoint[], useMean: boolean): number | undefined {
+  if (!useMean) {
+    return points[points.length - 1]?.value
+  }
+  return points.length > 0
+    ? points.reduce((sum, pt) => sum + pt.value, 0) / points.length
+    : undefined
 }
 
 // Paleta de cinco líneas de telemetria-uru.tech (azul, rojo, verde, ámbar, violeta).
@@ -60,6 +71,7 @@ export function MultiSeriesChart({
   threshold,
   minY = 0,
   maxY,
+  legendMean = false,
 }: MultiSeriesChartProps) {
   const plotWidth = WIDTH - PAD_LEFT - PAD_RIGHT
   const plotHeight = HEIGHT - PAD_TOP - PAD_BOTTOM
@@ -219,14 +231,15 @@ export function MultiSeriesChart({
         <ul className="chart-legend" aria-label={`Leyenda de ${title}`}>
           {series.map((s, idx) => {
             const color = s.color ?? PALETTE[idx % PALETTE.length] ?? '#0f62fe'
-            const latest = s.points[s.points.length - 1]
+            const value = legendValue(s.points, legendMean)
             return (
               <li key={s.id} className="chart-legend__item">
                 <span className="chart-legend__swatch" style={{ backgroundColor: color }} />
                 <span>{s.label}</span>
-                {latest && (
+                {value !== undefined && (
                   <strong className="mono">
-                    {latest.value.toFixed(1).replace('.', ',')} {unit}
+                    {legendMean && 'media '}
+                    {value.toFixed(1).replace('.', ',')} {unit}
                   </strong>
                 )}
               </li>

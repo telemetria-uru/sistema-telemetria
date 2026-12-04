@@ -242,6 +242,7 @@ export function NodeDetailView({
             title="Ancho de banda de telemetría (kbps)"
             unit="kbps"
             series={detail?.agentBandwidth ?? []}
+            legendMean
             threshold={{ value: 10_000, label: 'objetivo < 1 % del enlace' }}
           />
           <MultiSeriesChart

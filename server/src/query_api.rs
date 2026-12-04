@@ -371,6 +371,7 @@ fn row_node_tag(row: &FluxRow) -> Option<&str> {
 
 fn aggregate_node_summaries(rows: &[FluxRow]) -> Vec<NodeSummaryResponse> {
     let mut by_node: BTreeMap<String, NodeSummaryResponse> = BTreeMap::new();
+    let mut telemetry: BTreeMap<String, Vec<f64>> = BTreeMap::new();
 
     for row in rows {
         let Some(node_id) = row_node_tag(row) else {
@@ -448,10 +449,16 @@ fn aggregate_node_summaries(rows: &[FluxRow]) -> Vec<NodeSummaryResponse> {
             }
             ("agent_overhead", "telemetry_kbps") => {
                 if let Ok(v) = row.value.parse::<f64>() {
-                    entry.telemetry_kbps = v;
+                    telemetry.entry(node_id.to_owned()).or_default().push(v);
                 }
             }
             _ => {}
+        }
+    }
+
+    for (node_id, values) in &telemetry {
+        if let Some(entry) = by_node.get_mut(node_id) {
+            entry.telemetry_kbps = mean(values);
         }
     }
 
@@ -709,6 +716,16 @@ mod tests {
         assert_eq!(json[0]["nodeId"], "nodo-4");
         assert_eq!(json[0]["status"], "inactive");
         assert!(json[0]["timestampMs"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn node_summary_averages_telemetry_over_the_last_batch() {
+        let rows: Vec<FluxRow> = ["8.0", "0.0", "0.0", "0.0", "0.0"]
+            .iter()
+            .map(|v| row("agent_overhead", "telemetry_kbps", v, "nodo-1"))
+            .collect();
+        let nodes = aggregate_node_summaries(&rows);
+        assert!((nodes[0].telemetry_kbps - 1.6).abs() < 1e-6);
     }
 
     #[tokio::test]

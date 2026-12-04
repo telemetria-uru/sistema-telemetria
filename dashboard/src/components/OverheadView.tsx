@@ -130,6 +130,7 @@ export function OverheadView({ windowLabel, data, loading }: OverheadViewProps) 
           title="Ancho de banda de telemetría por nodo (kbps)"
           unit="kbps"
           series={withNodeColors(data?.bandwidthByNode)}
+          legendMean
           threshold={{ value: BANDWIDTH_LIMIT_KBPS, label: 'umbral 1 % del enlace' }}
         />
       </section>
