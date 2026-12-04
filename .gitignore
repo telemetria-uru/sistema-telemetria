@@ -1,0 +1,22 @@
+# Rust
+/target/
+
+# Node
+node_modules/
+/dashboard/dist/
+/dashboard/coverage/
+
+# Secretos: solo se versiona .env.example
+.env
+.env.*
+!.env.example
+/deploy/secrets/
+*.pem
+*.key
+
+# Herramientas locales
+.DS_Store
+.idea/
+.vscode/
+.claude/
+/graphify-out/

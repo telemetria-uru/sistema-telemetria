@@ -1,0 +1,213 @@
+// Contrato entre el agente y el servidor central (sección 4.3.2, Tabla 4.8).
+// Los números de variable corresponden a la Tabla 4.1.
+syntax = "proto3";
+
+package telemetry.v1;
+
+// Servicio que consumen los agentes (TCP 50051).
+service TelemetryService {
+  // Flujo abierto mientras el agente está en ejecución: un acuse por cada lote.
+  rpc StreamMetrics(stream MetricBatch) returns (stream BatchAck);
+  // Latido cada 5 s, separado del flujo de datos (variable 11).
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+}
+
+// Servicio interno: api-consulta recibe las actualizaciones en vivo sin pasar por InfluxDB.
+service LiveFeedService {
+  rpc SubscribeLive(LiveRequest) returns (stream LiveUpdate);
+}
+
+// ---------- Agente -> servidor ----------
+
+// Unidad de envío: por defecto, cinco muestras cada 5 s.
+message MetricBatch {
+  string node_id = 1;
+  // Creciente dentro de una misma ejecución del agente.
+  uint64 batch_seq = 2;
+  // Inicio del proceso del agente (ms, época Unix). Al reiniciarse, batch_seq vuelve a empezar:
+  // el servidor descarta repetidos comparando batch_seq solo dentro del mismo agent_start_ms.
+  int64 agent_start_ms = 3;
+  repeated MetricSample samples = 4;
+}
+
+// Una muestra por segundo. Los grupos de 5 s y 60 s solo van en las muestras en que se capturan.
+message MetricSample {
+  // Momento de la captura en el nodo (ms, época Unix).
+  int64 timestamp_ms = 1;
+  CpuStats cpu = 2;
+  LoadAvg load = 3;
+  MemoryStats memory = 4;
+  repeated DiskUsage disks = 5;
+  repeated NetIfaceStats net = 6;
+  repeated RequestStats requests = 7;
+  AgentSelfStats agent = 8;
+}
+
+// Variable 1, cada 1 s. Porcentajes de 0 a 100.
+message CpuStats {
+  float total_pct = 1;
+  // La posición en la lista es el número de núcleo.
+  repeated float per_core_pct = 2;
+}
+
+// Variable 2, cada 5 s.
+message LoadAvg {
+  float load1 = 1;
+  float load5 = 2;
+  float load15 = 3;
+}
+
+// Variables 3 (RAM, cada 1 s) y 4 (swap, cada 5 s).
+message MemoryStats {
+  uint64 ram_used_bytes = 1;
+  uint64 ram_total_bytes = 2;
+  // Opcionales: distinguen "swap no capturada en esta muestra" de "swap en cero".
+  optional uint64 swap_used_bytes = 3;
+  optional uint64 swap_total_bytes = 4;
+}
+
+// Variable 5, una por partición cada 60 s.
+message DiskUsage {
+  string mount_point = 1;
+  uint64 used_bytes = 2;
+  uint64 total_bytes = 3;
+}
+
+// Variable 8, cada 1 s. Bytes del intervalo, no acumulados; el servidor calcula Mbps y la variable 9.
+message NetIfaceStats {
+  string iface = 1;
+  uint64 rx_bytes = 2;
+  uint64 tx_bytes = 3;
+}
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_HTTP1 = 1;
+  PROTOCOL_GRPC = 2;
+}
+
+// Variables 6, 7 y 10, cada 1 s y una por protocolo.
+message RequestStats {
+  Protocol protocol = 1;
+  // Peticiones completadas, incluidas las fallidas.
+  uint32 total = 2;
+  // HTTP 4xx/5xx o grpc-status distinto de OK.
+  uint32 errors = 3;
+  // Histograma disperso: solo los intervalos no vacíos, en orden de índice.
+  repeated LatencyBucket latency_histogram = 4;
+}
+
+// El intervalo i cubre [0,05 * 1,05^i, 0,05 * 1,05^(i+1)) ms, hasta 30 s.
+// Los valores fuera de rango se cuentan en el primer o en el último intervalo.
+message LatencyBucket {
+  uint32 index = 1;
+  uint32 count = 2;
+}
+
+// Variables 12 a 14, cada 1 s.
+message AgentSelfStats {
+  // Respecto a la capacidad total del nodo (0 a 100), no a un solo núcleo.
+  float cpu_pct = 1;
+  uint64 rss_bytes = 2;
+  // Bytes enviados al servidor durante el intervalo.
+  uint64 telemetry_tx_bytes = 3;
+}
+
+// ---------- Servidor -> agente ----------
+
+// Se envía al encolar el lote, sin esperar a que se escriba en InfluxDB.
+message BatchAck {
+  uint64 batch_seq = 1;
+}
+
+message HeartbeatRequest {
+  string node_id = 1;
+  string agent_version = 2;
+  int64 timestamp_ms = 3;
+}
+
+message HeartbeatResponse {
+  int64 server_time_ms = 1;
+}
+
+// ---------- ingesta-grpc -> api-consulta ----------
+
+message LiveRequest {
+  // Vacío: todos los nodos.
+  string node_id = 1;
+}
+
+message LiveUpdate {
+  string node_id = 1;
+  int64 timestamp_ms = 2;
+  oneof update {
+    LiveMetrics metrics = 3;
+    NodeStatusEvent status_event = 4;
+  }
+}
+
+// Valores ya calculados por el agregador, con las unidades de la Tabla 4.9.
+// Los grupos que no llegaron en el lote quedan ausentes.
+message LiveMetrics {
+  LiveCpu cpu = 1;
+  LoadAvg load = 2;
+  LiveMemory memory = 3;
+  repeated LiveDisk disks = 4;
+  repeated LiveNet net = 5;
+  repeated LiveRequests requests = 6;
+  LiveOverhead overhead = 7;
+}
+
+message LiveCpu {
+  float total_pct = 1;
+  repeated float per_core_pct = 2;
+}
+
+message LiveMemory {
+  double ram_used_mb = 1;
+  double ram_used_pct = 2;
+  optional double swap_used_mb = 3;
+}
+
+message LiveDisk {
+  string mount_point = 1;
+  double used_gb = 2;
+  double used_pct = 3;
+}
+
+message LiveNet {
+  string iface = 1;
+  double rx_mbps = 2;
+  double tx_mbps = 3;
+  double utilization_pct = 4;
+}
+
+message LiveRequests {
+  Protocol protocol = 1;
+  // Ausentes si no hubo peticiones en el intervalo.
+  optional double p50_ms = 2;
+  optional double p95_ms = 3;
+  optional double p99_ms = 4;
+  double throughput_rps = 5;
+  double error_rate_pct = 6;
+}
+
+message LiveOverhead {
+  double cpu_pct = 1;
+  double rss_mb = 2;
+  // Media del lote: el agente solo envía una vez por lote.
+  double telemetry_kbps = 3;
+}
+
+enum NodeStatus {
+  NODE_STATUS_UNSPECIFIED = 0;
+  NODE_STATUS_ACTIVE = 1;
+  NODE_STATUS_INACTIVE = 2;
+}
+
+// Cambio de estado de un nodo (variable 11).
+message NodeStatusEvent {
+  NodeStatus status = 1;
+  int64 last_heartbeat_ms = 2;
+  string agent_version = 3;
+}

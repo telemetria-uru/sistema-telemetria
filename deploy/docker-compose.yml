@@ -1,0 +1,123 @@
+# Entorno de integración del sistema telemétrico (issue #5).
+# Ejecutar desde la raíz del repositorio:
+#   docker compose --env-file .env -f deploy/docker-compose.yml up --build
+
+name: sistema-telemetria
+
+x-agent-common: &agent-common
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile.rust
+    args:
+      BIN: agente-telemetria
+  command: ["/etc/telemetry/agent.toml"]
+  environment:
+    LOG_LEVEL: ${LOG_LEVEL:-info}
+  depends_on:
+    ingesta-grpc:
+      condition: service_started
+  networks:
+    - telemetry-net
+  restart: unless-stopped
+
+services:
+  influxdb:
+    image: influxdb:2.7-alpine
+    ports:
+      - "${INFLUXDB_PORT:-8086}:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUXDB_ADMIN_USER:?INFLUXDB_ADMIN_USER must be set in .env}
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUXDB_ADMIN_PASSWORD:?INFLUXDB_ADMIN_PASSWORD must be set in .env}
+      DOCKER_INFLUXDB_INIT_ORG: ${INFLUXDB_ORG:-telemetria-uru}
+      DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUXDB_BUCKET:-telemetry}
+      DOCKER_INFLUXDB_INIT_RETENTION: ${INFLUXDB_RETENTION:-30d}
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUXDB_ADMIN_TOKEN:?INFLUXDB_ADMIN_TOKEN must be set in .env}
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks:
+      - telemetry-net
+    restart: unless-stopped
+
+  ingesta-grpc:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.rust
+      args:
+        BIN: ingesta-grpc
+    ports:
+      - "${INGEST_PORT:-50051}:50051"
+    environment:
+      INGEST_LISTEN_ADDR: 0.0.0.0:50051
+      INFLUXDB_URL: http://influxdb:8086
+      INFLUXDB_ORG: ${INFLUXDB_ORG:-telemetria-uru}
+      INFLUXDB_BUCKET: ${INFLUXDB_BUCKET:-telemetry}
+      INFLUXDB_TOKEN: ${INFLUXDB_ADMIN_TOKEN:?INFLUXDB_ADMIN_TOKEN must be set in .env}
+      RUST_LOG: ${RUST_LOG:-info}
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    networks:
+      - telemetry-net
+    restart: unless-stopped
+
+  api-consulta:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.rust
+      args:
+        BIN: api-consulta
+    ports:
+      - "${API_PORT:-8080}:8080"
+    environment:
+      API_LISTEN_ADDR: 0.0.0.0:8080
+      INGEST_LIVE_FEED_URL: http://ingesta-grpc:50051
+      INFLUXDB_URL: http://influxdb:8086
+      INFLUXDB_ORG: ${INFLUXDB_ORG:-telemetria-uru}
+      INFLUXDB_BUCKET: ${INFLUXDB_BUCKET:-telemetry}
+      INFLUXDB_TOKEN: ${INFLUXDB_ADMIN_TOKEN:?INFLUXDB_ADMIN_TOKEN must be set in .env}
+      RUST_LOG: ${RUST_LOG:-info}
+    depends_on:
+      influxdb:
+        condition: service_healthy
+      ingesta-grpc:
+        condition: service_started
+    networks:
+      - telemetry-net
+    restart: unless-stopped
+
+  agente-simulado-1:
+    <<: *agent-common
+    volumes:
+      - ./agent-sim-1.toml:/etc/telemetry/agent.toml:ro
+
+  agente-simulado-2:
+    <<: *agent-common
+    volumes:
+      - ./agent-sim-2.toml:/etc/telemetry/agent.toml:ro
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.dashboard
+    ports:
+      - "${DASHBOARD_PORT:-3000}:80"
+    depends_on:
+      api-consulta:
+        condition: service_started
+    networks:
+      - telemetry-net
+    restart: unless-stopped
+
+networks:
+  telemetry-net:
+    driver: bridge
+
+volumes:
+  influxdb-data:

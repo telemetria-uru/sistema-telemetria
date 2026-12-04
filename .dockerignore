@@ -1,0 +1,24 @@
+# Artefactos locales y dependencias
+target/
+dashboard/node_modules/
+dashboard/dist/
+dashboard/coverage/
+
+# Control de versiones y documentación
+.git/
+.github/
+docs/
+
+# Secretos y entorno local
+.env
+.env.*
+deploy/secrets/
+*.pem
+*.key
+
+# Herramientas locales
+.DS_Store
+.idea/
+.vscode/
+.claude/
+graphify-out/

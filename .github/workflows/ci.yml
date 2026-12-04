@@ -1,0 +1,158 @@
+# Etapas 1 a 5 de la Tabla 4.6 (contrato, agente/servidor, dashboard, integración y artefactos).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: 1. Contrato
+    runs-on: ubuntu-latest
+    env:
+      BUF: npx --yes @bufbuild/buf@1.75.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: buf lint
+        run: $BUF lint
+      - name: buf breaking contra develop
+        run: |
+          # La primera vez develop no existe o no tiene contrato: no hay con qué comparar.
+          if git cat-file -e refs/remotes/origin/develop:buf.yaml 2>/dev/null; then
+            $BUF breaking --against '.git#ref=refs/remotes/origin/develop'
+          else
+            echo "::notice::develop has no contract yet, skipping buf breaking"
+          fi
+
+  rust:
+    name: 2. Agente y servidor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Instalar la versión de rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Las pruebas del interceptor capturan tráfico real: necesitan CAP_NET_RAW.
+      - run: cargo test --workspace --locked
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+
+  dashboard:
+    name: 3. Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  integration:
+    name: 4. Integración (Docker Compose)
+    runs-on: ubuntu-latest
+    needs: [contract, rust, dashboard]
+    if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Preparar entorno local de integración
+        run: cp .env.example .env
+      - name: Levantar servicios con Docker Compose
+        run: docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
+      - name: Prueba de humo sobre api-consulta, dashboard e ingesta-grpc
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/health | grep -q '"ok"'; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://localhost:8080/health
+          curl -fsS http://localhost:3000/ >/dev/null
+          for i in $(seq 1 15); do
+            NODES=$(curl -fsS http://localhost:8080/api/nodes)
+            if echo "$NODES" | grep -q 'node-sim-1' && echo "$NODES" | grep -q 'node-sim-2'; then
+              echo "Active simulated nodes verified: $NODES"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for simulated agents to register in InfluxDB"
+          exit 1
+      - name: Prueba de humo sobre canal en vivo (/ws/live)
+        run: |
+          node -e '
+            const ws = new WebSocket("ws://localhost:8080/ws/live");
+            const timer = setTimeout(() => {
+              console.error("Timed out waiting for live WebSocket message");
+              process.exit(1);
+            }, 20000);
+            ws.addEventListener("message", (event) => {
+              const payload = JSON.parse(String(event.data));
+              if (payload && typeof payload.nodeId === "string" && (payload.metrics || payload.statusEvent)) {
+                console.log("Live WebSocket update verified:", payload.nodeId);
+                clearTimeout(timer);
+                ws.close();
+                process.exit(0);
+              }
+            });
+            ws.addEventListener("error", (err) => {
+              console.error("WebSocket error:", err);
+              clearTimeout(timer);
+              process.exit(1);
+            });
+          '
+      - name: Volcar logs en caso de fallo
+        if: failure()
+        run: docker compose --env-file .env -f deploy/docker-compose.yml logs --no-color
+      - name: Limpiar contenedores y volúmenes
+        if: always()
+        run: docker compose --env-file .env -f deploy/docker-compose.yml down -v
+
+  artifacts:
+    name: 5. Artefactos de entrega
+    runs-on: ubuntu-latest
+    needs: [integration]
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Instalar toolchain y target estático musl
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar binario estático del agente
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl --bin agente-telemetria
+      - name: Publicar artefacto del agente
+        uses: actions/upload-artifact@v4
+        with:
+          name: agente-telemetria-linux-x86_64-musl
+          path: target/x86_64-unknown-linux-musl/release/agente-telemetria
+      - name: Construir imágenes Docker del servidor y dashboard
+        run: docker compose --env-file .env.example -f deploy/docker-compose.yml build ingesta-grpc api-consulta dashboard
