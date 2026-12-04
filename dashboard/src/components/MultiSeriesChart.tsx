@@ -28,7 +28,15 @@ function legendValue(points: SeriesPoint[], useMean: boolean): number | undefine
     : undefined
 }
 
-const PALETTE = ['#0f62fe', '#0ea5e9', '#16a34a', '#d97706', '#9333ea', '#e11d48']
+// Paleta de cinco líneas de telemetria-uru.tech (azul, rojo, verde, ámbar, violeta).
+const PALETTE = [
+  'var(--line-b)',
+  'var(--line-a)',
+  'var(--line-d)',
+  'var(--line-c)',
+  'var(--line-e)',
+  'var(--ink)',
+]
 const WIDTH = 420
 const HEIGHT = 156
 const PAD_LEFT = 42
@@ -185,24 +193,35 @@ export function MultiSeriesChart({
           )}
 
           {series.map((s, idx) => {
-            const color = s.color ?? PALETTE[idx % PALETTE.length] ?? '#0f62fe'
+            const color = s.color ?? PALETTE[idx % PALETTE.length] ?? 'var(--line-b)'
             const path = s.points
               .map(
                 (pt, pIdx) =>
                   `${pIdx === 0 ? 'M' : 'L'}${projectX(pt.timestampMs).toFixed(1)},${projectY(pt.value).toFixed(1)}`,
               )
               .join(' ')
+            const lastPt = s.points[s.points.length - 1]
             return (
-              <path
-                key={s.id}
-                d={path}
-                fill="none"
-                stroke={color}
-                strokeWidth="2"
-                strokeDasharray={dashArrayFor(s.strokeStyle)}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
+              <g key={s.id}>
+                <path
+                  d={path}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth="2.1"
+                  strokeDasharray={dashArrayFor(s.strokeStyle)}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {lastPt && (
+                  <circle
+                    className="chart-svg__station"
+                    cx={projectX(lastPt.timestampMs)}
+                    cy={projectY(lastPt.value)}
+                    r="3.2"
+                    stroke={color}
+                  />
+                )}
+              </g>
             )
           })}
         </svg>

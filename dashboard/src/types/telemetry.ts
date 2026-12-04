@@ -31,7 +31,6 @@ export interface NodeStatusLogEntry {
   timestampMs: number
   nodeId: string
   status: NodeStatus
-  detail: string
 }
 
 export interface SeriesPoint {

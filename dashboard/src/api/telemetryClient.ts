@@ -187,12 +187,6 @@ export function createHttpTelemetryClient(baseUrl: string = DEFAULT_API_BASE): T
         timestampMs: ev.timestampMs,
         nodeId: ev.nodeId,
         status: ev.status,
-        detail:
-          ev.status === 'active'
-            ? ev.agentVersion
-              ? `Nodo activo (agente v${ev.agentVersion})`
-              : 'Nodo activo'
-            : 'Sin latidos (marcado inactivo)',
       }))
     },
 

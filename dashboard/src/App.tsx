@@ -290,10 +290,6 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
               timestampMs: message.timestampMs,
               nodeId: message.nodeId,
               status: message.status,
-              detail:
-                message.status === 'active'
-                  ? 'Latido recibido (en vivo)'
-                  : 'Sin latidos durante 15 s (3 latidos perdidos)',
             },
             ...prev.slice(0, 49),
           ])
@@ -362,15 +358,9 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
     })
   }, [client])
 
-  const activeCount = nodes.filter((node) => node.status === 'active').length
-  const inactiveCount = nodes.length - activeCount
+  const inactiveNodes = nodes.filter((node) => node.status !== 'active')
   // El estado en vivo proviene exclusivamente del WebSocket; sin suscripción permanece neutro.
   const liveState: LiveConnectionState = wsState ?? 'idle'
-
-  const seriesPointsCount = Object.values(seriesByNode).reduce(
-    (acc, points) => acc + points.length,
-    0,
-  )
 
   const handleOpenNodeDetail = (nodeId: string) => {
     setSelectedNodeId(nodeId)
@@ -388,29 +378,46 @@ export function App({ client = defaultTelemetryClient }: AppProps) {
       />
 
       <main className="app-main">
-        <section className="status-bar" aria-label="Estado de los nodos">
-          <span className="status-bar__summary">
-            Estado de los nodos · {activeCount} activos · {inactiveCount} inactivos
-          </span>
+        <section className="fleet" aria-label="Estado de los nodos">
+          {nodes.length > 0 && (
+            <p className="fleet__headline">
+              {inactiveNodes.length === 0
+                ? `${nodes.length} ${nodes.length === 1 ? 'nodo activo' : 'nodos activos'}`
+                : `${nodes.length - inactiveNodes.length} de ${nodes.length} nodos activos`}
+            </p>
+          )}
+          {inactiveNodes.length > 0 && (
+            <p className="fleet__alert">
+              Sin latidos: {inactiveNodes.map((node) => node.nodeId).join(', ')}
+            </p>
+          )}
+          {timeWindow.preset === 'custom' && (
+            <p className="fleet__range">Rango: {formatWindowLabel(timeWindow)}</p>
+          )}
           {errorMessage ? (
-            <span className="status-bar__error" role="alert">
+            <p className="fleet__alert" role="alert">
               Sin datos del servidor ({errorMessage})
-            </span>
+            </p>
           ) : (
-            <span className="status-bar__meta" data-testid="load-phase">
-              Ventana: {formatWindowLabel(timeWindow)} ·{' '}
-              {phase === 'loading-nodes' && 'Cargando estado actual…'}
-              {phase === 'loading-series' && 'Estado cargado · cargando series…'}
-              {phase === 'ready' && `Series listas (${seriesPointsCount} puntos)`}
-            </span>
+            // Al terminar la carga, el aviso queda solo para los lectores de pantalla.
+            <p
+              className={phase === 'ready' ? 'visually-hidden' : 'fleet__loading'}
+              role="status"
+              data-testid="load-phase"
+            >
+              {phase === 'loading-nodes' && 'Cargando nodos…'}
+              {phase === 'loading-series' && 'Cargando series…'}
+              {phase === 'ready' && 'Series listas'}
+            </p>
           )}
         </section>
 
-        {activeView === 'overview' && (
+        {activeView === 'overview' && (nodes.length > 0 || phase === 'ready') && (
           <OverviewView
             nodes={nodes}
             seriesByNode={seriesByNode}
             statusEvents={statusEvents}
+            liveState={liveState}
             onSelectNode={handleOpenNodeDetail}
           />
         )}

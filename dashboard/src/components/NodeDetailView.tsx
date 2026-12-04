@@ -254,7 +254,7 @@ export function NodeDetailView({
                 id: 'status',
                 label: 'activo / inactivo',
                 points: statusSeriesPoints,
-                color: '#15803d',
+                color: 'var(--line-d)',
               },
             ]}
             maxY={1}
