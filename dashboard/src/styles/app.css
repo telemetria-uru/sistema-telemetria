@@ -349,23 +349,20 @@ body {
 
 /* ---------- Rango personalizado ---------- */
 
-.window-picker {
-  position: relative;
-}
-
+/* Franja bajo la barra superior: se superpone al contenido, sin desplazarlo. */
 .custom-window {
   position: absolute;
-  top: calc(100% + 0.6rem);
+  top: 100%;
+  left: 0;
   right: 0;
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
   gap: 0.85rem;
-  width: max-content;
-  max-width: calc(100vw - 2.5rem);
-  padding: 1rem;
-  border: 1px solid var(--hairline-strong);
-  border-radius: 10px;
+  padding: 0.8rem max(4vw, 1.25rem, (100% - 1360px) / 2) 0.9rem;
+  border-block: 1px solid var(--hairline);
   background: var(--surface);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.22);
+  box-shadow: 0 12px 24px rgb(0 0 0 / 0.18);
 }
 
 .custom-window__field {
@@ -399,7 +396,6 @@ body {
 }
 
 .custom-window__error {
-  max-width: 15rem;
   margin: 0;
   font-size: 0.82rem;
   color: var(--danger);
@@ -705,13 +701,13 @@ body {
   stroke-width: 4px;
   stroke-linejoin: round;
   paint-order: stroke;
-  font: 700 15px var(--font-sans);
+  font: 700 17.5px var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
 .iso-label__meta {
   fill: var(--mute);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 500;
 }
 
@@ -1537,7 +1533,7 @@ body {
   color: var(--mute);
 }
 
-/* Escritorio: escala algo menor y más margen, para ver el mapa completo y el inicio de las tarjetas. */
+/* Escritorio: escala algo menor y más margen, y el mapa se ajusta al alto para que asomen las tarjetas. */
 @media (min-width: 1180px) {
   html {
     font-size: 90%;
@@ -1547,6 +1543,10 @@ body {
     max-width: 1240px;
     width: 86%;
     padding-inline: 0;
+  }
+
+  .topology__svg {
+    max-height: max(340px, 100svh - 360px);
   }
 }
 
@@ -1560,11 +1560,6 @@ body {
 @media (max-width: 760px) {
   .topbar {
     position: relative;
-  }
-
-  .custom-window {
-    right: auto;
-    left: 0;
   }
 
   .topbar__row {
