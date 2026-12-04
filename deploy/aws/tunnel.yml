@@ -15,6 +15,24 @@ ingress:
   - hostname: gacetin.telemetria-uru.tech
     path: (?i)^/+admin
     service: http_status:404
+  # El navegador llama a la pasarela directamente; el frontend no reenvía /api.
+  - hostname: gacetin.telemetria-uru.tech
+    path: ^/api/
+    service: http://10.20.0.11:8080
+    originRequest:
+      access:
+        required: true
+        teamName: cold-mode-e9dd
+        audTag: [6f191970224e1ed4bfa573b06d45a18af9c4d3fe4cf208d3b9801c2cf36522f5]
+  # Fotos de las noticias de prueba, que sirve el generador de feeds.
+  - hostname: gacetin.telemetria-uru.tech
+    path: ^/img/
+    service: http://10.20.0.11:8099
+    originRequest:
+      access:
+        required: true
+        teamName: cold-mode-e9dd
+        audTag: [6f191970224e1ed4bfa573b06d45a18af9c4d3fe4cf208d3b9801c2cf36522f5]
   - hostname: gacetin.telemetria-uru.tech
     service: http://10.20.0.11:4321
     originRequest:
