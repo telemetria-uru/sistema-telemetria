@@ -53,20 +53,7 @@ tablero web.
 
 ## Cómo funciona
 
-```mermaid
-flowchart LR
-  subgraph nodos["Cada nodo"]
-    servicio["Servicio observado"] -. "tráfico HTTP/1.1 y gRPC" .-> agente["agente-telemetria"]
-    sistema["/proc y red"] --> agente
-  end
-  subgraph servidor["Servidor central"]
-    ingesta["ingesta-grpc"] --> influx[("InfluxDB")]
-    ingesta -- "en vivo" --> api["api-consulta"]
-    influx -- "historial" --> api
-  end
-  agente -- "lotes y latidos cada 5 s (gRPC)" --> ingesta
-  api -- "REST y WebSocket" --> tablero["Tablero web"]
-```
+![Arquitectura: cada agente envía lotes y latidos al servidor central, que los guarda y los muestra en el tablero](docs/diagramas/arquitectura.drawio.svg)
 
 1. El **agente** toma muestras, las agrupa en lotes de 5 s y los envía por gRPC. Aparte, manda un latido cada 5 s.
 2. **`ingesta-grpc`** valida cada lote, lo guarda en InfluxDB y lo pasa al canal en vivo. También vigila los latidos.
@@ -75,6 +62,12 @@ flowchart LR
 
 El agente y el servidor están en Rust, el tablero en React, y el contrato entre ellos en
 [Protocol Buffers](proto/telemetry/v1/telemetry.proto).
+
+### Cuando algo falla
+
+![Qué pasa si se cae un nodo o se pierde la conexión con el servidor](docs/diagramas/fallos.drawio.svg)
+
+Las secuencias completas están en [arquitectura](docs/arquitectura.md).
 
 ## Inicio rápido
 
@@ -122,13 +115,7 @@ docker compose --env-file .env -f deploy/docker-compose.yml down      # con -v b
 Un servidor y cinco nodos en AWS, que se crean y se borran con un script. Los nodos ejecutan una versión distribuida de
 Gacetín, un lector de noticias, que es la aplicación observada:
 
-| Nodo | Qué ejecuta |
-|---|---|
-| 1 | Frontend de Gacetín, pasarela (la entrada a los servicios) y PostgreSQL |
-| 2 | Lectores y segunda copia de fuentes |
-| 3 | Fuentes y segunda copia de lectores |
-| 4 | Ediciones |
-| 5 | Imágenes y segunda copia de ediciones |
+![Reparto del laboratorio: qué servicios de Gacetín ejecuta cada nodo](docs/diagramas/laboratorio.drawio.svg)
 
 El agente es lo único que se repite en los cinco nodos. El frontend de Gacetín no se replica: el tráfico que se mide es el
 HTTP que llega a la pasarela y el gRPC entre servicios, y no depende de cuántos frontends haya. Si cae el nodo 1, Gacetín
@@ -140,6 +127,7 @@ Los motivos del reparto están en [gacetin-distribuido](https://github.com/telem
 
 | Documento | Contenido |
 |---|---|
+| [Arquitectura](docs/arquitectura.md) | Secuencias de operación, caída y recuperación |
 | [Agente](docs/agente.md) | Compilarlo, configurarlo y prepararlo en cada nodo |
 | [Entorno con Docker](deploy/README.md) | Servicios, variables y agentes simulados |
 | [Laboratorio en AWS](deploy/aws/README.md) | Crear, desplegar, publicar y borrar; costo y seguridad |
