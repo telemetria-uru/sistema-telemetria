@@ -349,15 +349,23 @@ body {
 
 /* ---------- Rango personalizado ---------- */
 
+.window-picker {
+  position: relative;
+}
+
 .custom-window {
-  max-width: 1360px;
-  margin: 0 auto;
-  padding: 0.8rem 0 0.9rem;
-  border-top: 1px solid var(--hairline);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  position: absolute;
+  top: calc(100% + 0.6rem);
+  right: 0;
+  display: grid;
   gap: 0.85rem;
+  width: max-content;
+  max-width: calc(100vw - 2.5rem);
+  padding: 1rem;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.22);
 }
 
 .custom-window__field {
@@ -391,6 +399,7 @@ body {
 }
 
 .custom-window__error {
+  max-width: 15rem;
   margin: 0;
   font-size: 0.82rem;
   color: var(--danger);
@@ -1528,6 +1537,19 @@ body {
   color: var(--mute);
 }
 
+/* Escritorio: escala algo menor y más margen, para ver el mapa completo y el inicio de las tarjetas. */
+@media (min-width: 1180px) {
+  html {
+    font-size: 90%;
+  }
+
+  .app-main {
+    max-width: 1240px;
+    width: 86%;
+    padding-inline: 0;
+  }
+}
+
 /* Las secciones de cuatro gráficas van de dos en dos, para no dejar una suelta. */
 @media (min-width: 761px) {
   .charts-grid:has(> :nth-child(4):last-child) {
@@ -1537,7 +1559,12 @@ body {
 
 @media (max-width: 760px) {
   .topbar {
-    position: static;
+    position: relative;
+  }
+
+  .custom-window {
+    right: auto;
+    left: 0;
   }
 
   .topbar__row {
@@ -1597,7 +1624,7 @@ body {
     border-top: 1px solid var(--hairline);
   }
 
-  .events-table__row td {
+  .events-table .events-table__row td:nth-child(n) {
     padding: 0;
     border: 0;
   }

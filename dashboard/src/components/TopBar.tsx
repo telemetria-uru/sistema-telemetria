@@ -1,6 +1,6 @@
 // Barra superior común a las tres vistas del dashboard (Figuras 4.13 a 4.15).
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Logo } from './Logo'
 import type {
   DashboardView,
@@ -55,6 +55,32 @@ export function TopBar({
   const [customTo, setCustomTo] = useState(() => toLocalDateTimeInput(new Date()))
   const [customError, setCustomError] = useState<string | null>(null)
 
+  const pickerRef = useRef<HTMLDivElement>(null)
+
+  // El panel flota sobre la página: se cierra con Esc o al pulsar fuera.
+  useEffect(() => {
+    if (!customOpen) {
+      return
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!pickerRef.current?.contains(event.target as Node)) {
+        setCustomOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setCustomOpen(false)
+        pickerRef.current?.querySelector<HTMLElement>('[aria-expanded]')?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [customOpen])
+
   const handleSelectPreset = (preset: '5m' | '1h' | '24h') => {
     setCustomOpen(false)
     setCustomError(null)
@@ -99,30 +125,60 @@ export function TopBar({
         </nav>
 
         <div className="topbar__controls">
-          <div className="window-selector" role="group" aria-label="Ventana de tiempo">
-            {PRESET_OPTIONS.map((option) => {
-              const isSelected = timeWindow.preset === option.id
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  aria-pressed={isSelected}
-                  className={`window-selector__btn ${isSelected ? 'window-selector__btn--active' : ''}`}
-                  onClick={() => handleSelectPreset(option.id)}
-                >
-                  {option.label}
+          <div className="window-picker" ref={pickerRef}>
+            <div className="window-selector" role="group" aria-label="Ventana de tiempo">
+              {PRESET_OPTIONS.map((option) => {
+                const isSelected = timeWindow.preset === option.id
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    className={`window-selector__btn ${isSelected ? 'window-selector__btn--active' : ''}`}
+                    onClick={() => handleSelectPreset(option.id)}
+                  >
+                    {option.label}
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                aria-expanded={customOpen}
+                aria-pressed={timeWindow.preset === 'custom'}
+                className={`window-selector__btn ${timeWindow.preset === 'custom' ? 'window-selector__btn--active' : ''}`}
+                onClick={() => setCustomOpen((open) => !open)}
+              >
+                Personalizado ▾
+              </button>
+            </div>
+            {customOpen && (
+              <div className="custom-window" role="region" aria-label="Rango personalizado">
+                <label className="custom-window__field">
+                  <span>Desde</span>
+                  <input
+                    type="datetime-local"
+                    value={customFrom}
+                    onChange={(event) => setCustomFrom(event.target.value)}
+                  />
+                </label>
+                <label className="custom-window__field">
+                  <span>Hasta</span>
+                  <input
+                    type="datetime-local"
+                    value={customTo}
+                    onChange={(event) => setCustomTo(event.target.value)}
+                  />
+                </label>
+                <button type="button" className="custom-window__apply" onClick={handleApplyCustom}>
+                  Aplicar
                 </button>
-              )
-            })}
-            <button
-              type="button"
-              aria-expanded={customOpen}
-              aria-pressed={timeWindow.preset === 'custom'}
-              className={`window-selector__btn ${timeWindow.preset === 'custom' ? 'window-selector__btn--active' : ''}`}
-              onClick={() => setCustomOpen((open) => !open)}
-            >
-              Personalizado ▾
-            </button>
+                {customError && (
+                  <p className="custom-window__error" role="alert">
+                    {customError}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           <span
@@ -141,35 +197,6 @@ export function TopBar({
           </span>
         </div>
       </div>
-
-      {customOpen && (
-        <div className="custom-window" role="region" aria-label="Rango personalizado">
-          <label className="custom-window__field">
-            <span>Desde</span>
-            <input
-              type="datetime-local"
-              value={customFrom}
-              onChange={(event) => setCustomFrom(event.target.value)}
-            />
-          </label>
-          <label className="custom-window__field">
-            <span>Hasta</span>
-            <input
-              type="datetime-local"
-              value={customTo}
-              onChange={(event) => setCustomTo(event.target.value)}
-            />
-          </label>
-          <button type="button" className="custom-window__apply" onClick={handleApplyCustom}>
-            Aplicar
-          </button>
-          {customError && (
-            <p className="custom-window__error" role="alert">
-              {customError}
-            </p>
-          )}
-        </div>
-      )}
     </header>
   )
 }
