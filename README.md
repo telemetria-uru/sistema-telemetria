@@ -1,26 +1,126 @@
-# sistema-telemetria
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/identidad/logo-oscuro.svg">
+    <img src="docs/identidad/logo.svg" alt="Logo del sistema: tres líneas que convergen en una estación" width="150">
+  </picture>
+</p>
 
-Sistema distribuido para el monitoreo y análisis de métricas de rendimiento en entornos cliente-servidor (TEG, URU).
+<h1 align="center">Telemetría URU</h1>
 
-## Estructura
+<p align="center">
+  Sistema distribuido para el monitoreo y análisis de métricas de rendimiento en entornos cliente-servidor
+  <br>
+  <a href="https://telemetria-uru.tech">telemetria-uru.tech</a>
+</p>
 
-| Directorio | Contenido |
+Un agente en cada nodo mide el hardware, la red y las peticiones del servicio que corre ahí, sin modificar ese servicio.
+Un servidor central recibe las mediciones, las guarda y avisa si un nodo deja de responder. Todo se ve en vivo en un
+tablero web.
+
+> **Trabajo Especial de Grado**, Universidad Rafael Urdaneta. Las capturas son de un ensayo del laboratorio, no
+> resultados de la investigación: las mediciones de la Fase 4 están pendientes.
+
+![Vista general: el recorrido en vivo de las métricas y el estado de cada nodo](docs/img/vista-general.png)
+
+| Detalle de un nodo | Consumo del propio agente |
 |---|---|
-| `proto/` | Contrato `telemetry/v1/telemetry.proto` y crate `telemetry-proto` con el código generado que comparten el agente y el servidor |
-| `agent/` | Agente del nodo cliente (binario `agente-telemetria`): recolectores, interceptor, autoobservación, búfer y cliente gRPC |
-| `server/` | Servidor central: binarios `ingesta-grpc` (ingesta, heartbeat y agregación) y `api-consulta` (REST y WebSocket) |
-| `dashboard/` | Tablero web (SPA en React) |
-| `deploy/` | Docker Compose y configuración de InfluxDB para integración y laboratorio |
-| `lab/` | Enlace al servicio comercial de prueba y al generador de carga ([gacetin-distribuido](https://github.com/telemetria-uru/gacetin-distribuido)) |
-| `docs/` | Fuentes editables de los diagramas |
-| `.github/workflows/` | Pipeline de integración continua |
+| ![Detalle de un nodo](docs/img/detalle.png) | ![Overhead del agente](docs/img/overhead.png) |
 
-Estado: contrato y agente; los binarios del servidor y el tablero son solo el punto de partida.
+## Características
+
+<table width="100%">
+<tr>
+<td valign="top" width="65%">
+
+- **Mapa en vivo**: cada punto que viaja es un lote que el servidor acaba de recibir, y la altura de cada columna es el
+  uso de CPU del nodo.
+- **14 variables por nodo**: CPU, carga, memoria, discos, red, latencia, peticiones, errores, estado y el consumo del
+  propio agente.
+- **Mide el servicio sin tocarlo**: observa el tráfico HTTP/1.1 y gRPC sin cifrar de los puertos que se le indican.
+- **Detecta caídas**: un nodo pasa a inactivo tras 15 s sin latidos, y el registro dice cuánto tardó en volver.
+- **No pierde datos en un corte**: el agente guarda hasta una hora de lotes y los reenvía al reconectar.
+- **Se vigila a sí mismo**: compara su CPU, memoria y ancho de banda con los objetivos de la tesis: menos de 2 %, 50 MB
+  y 1 % del enlace.
+- **Historial de 30 días** con ventanas de 5 min, 1 h, 24 h o el rango que se elija.
+- Tablero en claro y oscuro, para computadora y teléfono.
+
+</td>
+<td valign="top" align="center" width="35%">
+<img src="docs/img/movil.png" alt="El tablero en un teléfono" width="240">
+</td>
+</tr>
+</table>
+
+## Cómo funciona
+
+```mermaid
+flowchart LR
+  subgraph nodos["Cada nodo"]
+    servicio["Servicio observado"] -. "tráfico HTTP/1.1 y gRPC" .-> agente["agente-telemetria"]
+    sistema["/proc y red"] --> agente
+  end
+  subgraph servidor["Servidor central"]
+    ingesta["ingesta-grpc"] --> influx[("InfluxDB")]
+    ingesta -- "en vivo" --> api["api-consulta"]
+    influx -- "historial" --> api
+  end
+  agente -- "lotes y latidos cada 5 s (gRPC)" --> ingesta
+  api -- "REST y WebSocket" --> tablero["Tablero web"]
+```
+
+1. El **agente** toma muestras, las agrupa en lotes de 5 s y los envía por gRPC. Aparte, manda un latido cada 5 s.
+2. **`ingesta-grpc`** valida cada lote, lo guarda en InfluxDB y lo pasa al canal en vivo. También vigila los latidos.
+3. **`api-consulta`** entrega el historial por REST y las novedades por WebSocket.
+4. El **tablero** carga primero el estado de los nodos, después las series, y se actualiza solo.
+
+El agente y el servidor están en Rust, el tablero en React, y el contrato entre ellos en
+[Protocol Buffers](proto/telemetry/v1/telemetry.proto).
+
+## Inicio rápido
+
+Con Docker, en cualquier computadora. Levanta el sistema completo con dos agentes simulados:
+
+```bash
+git clone https://github.com/telemetria-uru/sistema-telemetria.git
+cd sistema-telemetria
+cp .env.example .env      # cambiar la contraseña y el token de InfluxDB
+docker compose --env-file .env -f deploy/docker-compose.yml up --build -d
+```
+
+El tablero queda en **http://localhost:3000**. La primera vez tarda varios minutos, porque compila el proyecto.
+
+Para detenerlo:
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml down      # con -v borra también los datos
+```
+
+## Montarlo con nodos reales
+
+1. **Servidor central**: los mismos pasos, pero sin los agentes simulados:
+
+   ```bash
+   docker compose --env-file .env -f deploy/docker-compose.yml up --build -d influxdb ingesta-grpc api-consulta dashboard
+   ```
+
+2. **Cada nodo**: instalar el agente en un Linux que llegue al puerto 50051 del servidor. Los pasos están en la
+   [guía del agente](docs/agente.md).
+3. Abrir el tablero: cada nodo aparece solo con su primer latido.
+
+> El tablero y la API no piden contraseña, y la ingesta viaja sin cifrar. Deben quedarse en una red privada. Para verlos
+> desde internet, el laboratorio usa un [túnel con acceso por correo](deploy/aws/README.md#acceso-desde-internet).
+
+| Puerto | Servicio | Quién lo necesita |
+|---|---|---|
+| 3000 | Tablero | Quien lo consulta |
+| 8080 | `api-consulta` (REST y WebSocket) | El tablero |
+| 50051 | `ingesta-grpc` | Los agentes |
+| 8086 | InfluxDB | Solo el servidor |
 
 ## Laboratorio
 
-Un servidor central y cinco nodos. El servidor ejecuta `ingesta-grpc`, `api-consulta`, InfluxDB y el tablero. Cada nodo
-ejecuta el agente y una parte de Gacetín distribuido, la aplicación observada:
+Un servidor y cinco nodos en AWS, que se crean y se borran con un script. Los nodos ejecutan una versión distribuida de
+Gacetín, un lector de noticias, que es la aplicación observada:
 
 | Nodo | Qué ejecuta |
 |---|---|
@@ -34,63 +134,37 @@ El agente es lo único que se repite en los cinco nodos. El frontend de Gacetín
 HTTP que llega a la pasarela y el gRPC entre servicios, y no depende de cuántos frontends haya. Si cae el nodo 1, Gacetín
 deja de funcionar, pero el tablero sigue en pie y debe marcar ese nodo como inactivo.
 
-Los motivos del reparto están en el README de [gacetin-distribuido](https://github.com/telemetria-uru/gacetin-distribuido).
+Los motivos del reparto están en [gacetin-distribuido](https://github.com/telemetria-uru/gacetin-distribuido).
 
-## Requisitos
+## Documentación
 
-- Rust mediante [rustup](https://rustup.rs) (la versión se toma de `rust-toolchain.toml`)
-- Node.js 24 o posterior
-- Docker, para el entorno de integración
-
-No hace falta instalar `protoc`: el contrato se compila con `protox`.
-
-## Agente
-
-```sh
-cargo build --release -p agent
-cp agent/agent.example.toml agent.toml      # ajustar node_id, server_addr, iface y service_ports
-sudo setcap cap_net_raw+ep target/release/agente-telemetria
-./target/release/agente-telemetria agent.toml
-```
-
-- Solo funciona en Linux: lee `/proc` y captura con un socket `AF_PACKET`.
-- `CAP_NET_RAW` solo hace falta si `service_ports` no está vacío; no es necesario ejecutarlo como root.
-- Cada nodo necesita `sysctl -w net.core.rmem_max=4194304` (permanente en `/etc/sysctl.d/`): con el valor por defecto
-  la cola de captura es pequeña y una ráfaga pierde peticiones. El agente avisa al iniciar y cuando pierde datos.
-- Debe arrancar **antes** que los clientes del servicio: las conexiones ya abiertas no se analizan. Importa en gRPC,
-  que mantiene la misma conexión durante horas.
-- `LOG_LEVEL` admite `error`, `warn`, `info`, `debug` y `trace`.
-
-## Comprobaciones
-
-Las mismas que ejecuta el CI:
-
-```sh
-# 1. Contrato
-npx @bufbuild/buf@1.75.0 lint
-
-# 2. Agente y servidor
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-
-# 3. Dashboard
-cd dashboard && npm ci && npm run lint && npm run typecheck && npm test && npm run build
-```
-
-Las pruebas del agente contra el núcleo y la red solo existen en Linux. En macOS se ejecutan en un contenedor:
-
-```sh
-docker run --rm --cap-add NET_RAW --cap-add NET_ADMIN -v "$PWD":/src -w /src -v telemetria-target:/target \
-  -e CARGO_TARGET_DIR=/target rust:1.95-slim-trixie cargo test -p agent
-```
-
-## Puertos
-
-| Puerto | Servicio |
+| Documento | Contenido |
 |---|---|
-| 50051 | `ingesta-grpc` (gRPC) |
-| 8086 | InfluxDB |
-| 8080 | `api-consulta` (REST y WebSocket) |
+| [Agente](docs/agente.md) | Compilarlo, configurarlo y prepararlo en cada nodo |
+| [Entorno con Docker](deploy/README.md) | Servicios, variables y agentes simulados |
+| [Laboratorio en AWS](deploy/aws/README.md) | Crear, desplegar, publicar y borrar; costo y seguridad |
+| [Desarrollo](docs/desarrollo.md) | Requisitos, comprobaciones del CI y tablero en local |
+| [Herramientas de medición](lab/README.md) | Observador externo y comparación de precisión |
+| [Identidad visual](docs/identidad/README.md) | Logo, paleta y tipografía |
+| [Cómo contribuir](CONTRIBUTING.md) | Ramas, commits y pull requests |
 
-El flujo de ramas y pull requests está en [CONTRIBUTING.md](CONTRIBUTING.md).
+## Estructura del proyecto
+
+```
+proto/       contrato gRPC y código generado que comparten el agente y el servidor
+agent/       agente del nodo: recolectores, interceptor, búfer y cliente gRPC
+server/      ingesta-grpc (ingesta, latidos y agregación) y api-consulta (REST y WebSocket)
+dashboard/   tablero web en React
+deploy/      Docker Compose y laboratorio en AWS
+lab/         herramientas para medir en la Fase 4
+docs/        guías, diagramas de la tesis, capturas e identidad visual
+.github/     integración continua
+```
+
+## Autores
+
+[Marcelo Perozo](https://marcelopcx.me) y [Andrés Arrias](https://andresarrias.me). Tutor: Ing. Rafael Andrés Mata Ramos.
+
+---
+
+<p align="center"><em>Dedicated to Javier Pérez (@kaucrow)</em></p>
