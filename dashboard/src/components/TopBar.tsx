@@ -1,6 +1,7 @@
 // Barra superior común a las tres vistas del dashboard (Figuras 4.13 a 4.15).
 
 import { useState } from 'react'
+import { Logo } from './Logo'
 import type {
   DashboardView,
   LiveConnectionState,
@@ -76,12 +77,7 @@ export function TopBar({
     <header className="topbar">
       <div className="topbar__row">
         <div className="topbar__brand">
-          <svg className="topbar__logo" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M2 6h7l4 6h9" stroke="var(--line-a)" />
-            <path d="M2 12h20" stroke="var(--line-b)" />
-            <path d="M2 18h7l4-6h9" stroke="var(--line-d)" />
-            <circle cx="19" cy="12" r="3" fill="var(--surface)" stroke="var(--ink)" strokeWidth="2" />
-          </svg>
+          <Logo />
           <h1 className="topbar__title">Telemetría · Monitor de nodos</h1>
         </div>
 
