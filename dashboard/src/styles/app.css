@@ -1533,20 +1533,34 @@ body {
   color: var(--mute);
 }
 
-/* Escritorio: escala algo menor y más margen, y el mapa se ajusta al alto para que asomen las tarjetas. */
+/* Escritorio: más margen a los lados, y el mapa se ajusta al alto para que asomen las tarjetas. */
 @media (min-width: 1180px) {
-  html {
-    font-size: 90%;
+  .topbar__row {
+    min-height: 64px;
+  }
+
+  .logo {
+    width: 38px;
+    height: 31px;
   }
 
   .app-main {
-    max-width: 1240px;
+    max-width: 1360px;
     width: 86%;
     padding-inline: 0;
   }
 
   .topology__svg {
-    max-height: max(340px, 100svh - 360px);
+    max-height: max(374px, 100svh - 396px);
+  }
+
+  .topology__pause {
+    min-height: 40px;
+  }
+
+  .help-tip {
+    width: 26px;
+    height: 26px;
   }
 }
 
