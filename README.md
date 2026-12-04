@@ -121,7 +121,7 @@ El agente es lo único que se repite en los cinco nodos. El frontend de Gacetín
 HTTP que llega a la pasarela y el gRPC entre servicios, y no depende de cuántos frontends haya. Si cae el nodo 1, Gacetín
 deja de funcionar, pero el tablero sigue en pie y debe marcar ese nodo como inactivo.
 
-Los motivos del reparto están en [gacetin-distribuido](https://github.com/telemetria-uru/gacetin-distribuido).
+Los motivos del reparto están en [gacetin](https://github.com/telemetria-uru/gacetin).
 
 ## Documentación
 
