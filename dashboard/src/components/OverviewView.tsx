@@ -1,6 +1,7 @@
 // Vista general de nodos: tarjetas, resumen del sistema y registro de eventos (Figura 4.13, issue #30).
 
 import type { CSSProperties } from 'react'
+import { nodeLineColor } from '../nodeColors'
 import { Sparkline } from './Sparkline'
 import { SystemTopologyMap } from './SystemTopologyMap'
 import type {
@@ -32,18 +33,6 @@ function formatClock(timestampMs: number): string {
 
 function formatDecimal(value: number, digits: number = 1): string {
   return value.toFixed(digits).replace('.', ',')
-}
-
-const NODE_LINE_VARS = [
-  'var(--line-a)',
-  'var(--line-b)',
-  'var(--line-c)',
-  'var(--line-d)',
-  'var(--line-e)',
-]
-
-function nodeLineColor(index: number): string {
-  return NODE_LINE_VARS[index % NODE_LINE_VARS.length] ?? 'var(--line-b)'
 }
 
 function loadLevelClass(pct: number): string {
@@ -337,7 +326,7 @@ export function OverviewView({
               ) : (
                 statusEvents.map((event) => {
                   const nodeIdx = nodes.findIndex((n) => n.nodeId === event.nodeId)
-                  const lineColor = nodeIdx >= 0 ? nodeLineColor(nodeIdx) : 'var(--mute)'
+                  const lineColor = nodeLineColor(nodeIdx)
                   return (
                     <tr key={event.id} className="events-table__row">
                       <td className="mono events-table__time">{formatClock(event.timestampMs)}</td>

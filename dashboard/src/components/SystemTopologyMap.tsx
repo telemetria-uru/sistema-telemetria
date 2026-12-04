@@ -1,6 +1,8 @@
-// Mapa topológico isométrico 3D en vivo: nodos, servidor central, InfluxDB, API y panel web.
+// Mapa isométrico en vivo del sistema. Cada punto que viaja es un lote que el servidor acaba de recibir.
 
+import { useState, useSyncExternalStore } from 'react'
 import type { CSSProperties } from 'react'
+import { nodeLineColor } from '../nodeColors'
 import type { LiveConnectionState, NodeSummary } from '../types/telemetry'
 
 interface SystemTopologyMapProps {
@@ -9,275 +11,364 @@ interface SystemTopologyMapProps {
   onSelectNode: (nodeId: string) => void
 }
 
-const LINE_CLASSES = ['a', 'b', 'c', 'd', 'e'] as const
+// Punto del suelo, en casillas. `x` avanza hacia abajo a la derecha e `y` hacia abajo a la izquierda.
+type Floor = readonly [x: number, y: number]
 
-function formatCpu(value: number): string {
-  return `${value.toFixed(1).replace('.', ',')} %`
+interface Layout {
+  width: number
+  height: number
+  origin: readonly [number, number]
+  /** Píxeles que avanza en horizontal una casilla; en vertical avanza la mitad. */
+  unit: number
+  nodeStep: number
+  nodeHalf: number
+  nodesMiddle: number
+  bendX: number
+  server: Floor
+  serverHalf: number
+  influx: Floor
+  api: Floor
+  panel: Floor
+  /** Placa que agrupa lo que se ejecuta en el servidor central. */
+  plate: readonly [x0: number, y0: number, x1: number, y1: number]
+  compact: boolean
 }
 
-// Dibuja un prisma isométrico 3D centrado en (cx, cy) con semiancho rx, semialto ry y altura h.
-function IsoPrism({
-  cx,
-  cy,
-  rx,
-  ry,
-  h,
-  topClass,
-  leftClass,
-  rightClass,
-}: {
-  cx: number
-  cy: number
-  rx: number
-  ry: number
-  h: number
-  topClass: string
-  leftClass: string
-  rightClass: string
-}) {
-  const topY = cy - h
-  const topPoints = `${cx},${topY - ry} ${cx + rx},${topY} ${cx},${topY + ry} ${cx - rx},${topY}`
-  const leftPoints = `${cx - rx},${topY} ${cx},${topY + ry} ${cx},${cy + ry} ${cx - rx},${cy}`
-  const rightPoints = `${cx + rx},${topY} ${cx},${topY + ry} ${cx},${cy + ry} ${cx + rx},${cy}`
+const WIDE: Layout = {
+  width: 1180,
+  height: 486,
+  origin: [460, 92],
+  unit: 43,
+  nodeStep: 2.1,
+  nodeHalf: 0.62,
+  nodesMiddle: 4,
+  bendX: 1.9,
+  server: [7.4, 3],
+  serverHalf: 1,
+  influx: [11.3, 3],
+  api: [11.3, -0.6],
+  panel: [11.3, -3.5],
+  plate: [5.9, -2, 12.6, 5.1],
+  compact: false,
+}
 
+const NARROW: Layout = {
+  width: 360,
+  height: 276,
+  origin: [184, 50],
+  unit: 20.8,
+  nodeStep: 1.6,
+  nodeHalf: 0.5,
+  nodesMiddle: 3.2,
+  bendX: 1.1,
+  server: [5.2, 3],
+  serverHalf: 0.8,
+  influx: [8.8, 3],
+  api: [5.2, 7.6],
+  panel: [5.2, 11],
+  plate: [4, 1.8, 10, 8.8],
+  compact: true,
+}
+
+const NARROW_QUERY = '(max-width: 760px)'
+
+function subscribeNarrow(onChange: () => void): () => void {
+  if (typeof window.matchMedia !== 'function') {
+    return () => undefined
+  }
+  const query = window.matchMedia(NARROW_QUERY)
+  query.addEventListener('change', onChange)
+  return () => query.removeEventListener('change', onChange)
+}
+
+function isNarrow(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia(NARROW_QUERY).matches
+}
+
+// Proyección isométrica 2:1; `z` es la altura en píxeles.
+function project(layout: Layout, [x, y]: Floor, z = 0): [number, number] {
+  return [
+    layout.origin[0] + (x - y) * layout.unit,
+    layout.origin[1] + ((x + y) * layout.unit) / 2 - z,
+  ]
+}
+
+function pointList(points: ReadonlyArray<readonly [number, number]>): string {
+  return points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+}
+
+function floorPath(layout: Layout, points: readonly Floor[]): string {
+  return points
+    .map((point, i) => {
+      const [x, y] = project(layout, point)
+      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`
+    })
+    .join('')
+}
+
+interface BoxProps {
+  layout: Layout
+  at: Floor
+  half: number
+  height: number
+  base?: number
+  color?: string
+}
+
+// Caja apoyada en el suelo. Con `color`, las caras son tonos de ese color.
+function Box({ layout, at: [x, y], half, height, base = 0, color }: BoxProps) {
+  const top = base + height
+  const corner = (dx: number, dy: number, z: number) =>
+    project(layout, [x + dx * half, y + dy * half], z)
   return (
-    <g>
-      <polygon className={leftClass} points={leftPoints} />
-      <polygon className={rightClass} points={rightPoints} />
-      <polygon className={topClass} points={topPoints} />
+    <g
+      className={color ? 'iso-box iso-box--color' : 'iso-box'}
+      style={color ? ({ '--box': color } as CSSProperties) : undefined}
+    >
+      <polygon
+        className="iso-box__left"
+        points={pointList([corner(-1, 1, top), corner(1, 1, top), corner(1, 1, base), corner(-1, 1, base)])}
+      />
+      <polygon
+        className="iso-box__right"
+        points={pointList([corner(1, 1, top), corner(1, -1, top), corner(1, -1, base), corner(1, 1, base)])}
+      />
+      <polygon
+        className="iso-box__top"
+        points={pointList([corner(-1, -1, top), corner(1, -1, top), corner(1, 1, top), corner(-1, 1, top)])}
+      />
     </g>
   )
 }
 
-// Dibuja un cilindro isométrico (pila de discos para InfluxDB).
-function IsoCylinder({
-  cx,
-  cy,
-  rx,
-  ry,
-  h,
-}: {
-  cx: number
-  cy: number
-  rx: number
-  ry: number
-  h: number
-}) {
-  const topY = cy - h
+function Slab({ layout, area: [x0, y0, x1, y1] }: { layout: Layout; area: Layout['plate'] }) {
+  const thickness = layout.compact ? 4 : 7
+  const at = (x: number, y: number, z = 0) => project(layout, [x, y], z)
   return (
-    <g>
-      <path
-        className="iso-face-side"
-        d={`M${cx - rx},${topY} L${cx - rx},${cy} A${rx},${ry} 0 0,0 ${cx + rx},${cy} L${cx + rx},${topY} Z`}
+    <g className="iso-slab">
+      <polygon
+        className="iso-slab__edge"
+        points={pointList([at(x0, y1), at(x1, y1), at(x1, y0), at(x1, y0, -thickness), at(x1, y1, -thickness), at(x0, y1, -thickness)])}
       />
-      <ellipse className="iso-face-top" cx={cx} cy={topY} rx={rx} ry={ry} />
-      {/* Bandas internas de almacenamiento de series temporales */}
-      <path
-        className="iso-ring-seam"
-        d={`M${cx - rx},${topY + h * 0.34} A${rx},${ry} 0 0,0 ${cx + rx},${topY + h * 0.34}`}
-      />
-      <path
-        className="iso-ring-seam"
-        d={`M${cx - rx},${topY + h * 0.68} A${rx},${ry} 0 0,0 ${cx + rx},${topY + h * 0.68}`}
+      <polygon
+        className="iso-slab__top"
+        points={pointList([at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)])}
       />
     </g>
   )
 }
 
-export function SystemTopologyMap({
-  nodes,
-  liveState,
-  onSelectNode,
-}: SystemTopologyMapProps) {
+// Texto tumbado sobre el suelo, a lo largo del eje `x`.
+function FloorText({ layout, at, children }: { layout: Layout; at: Floor; children: string }) {
+  const [x, y] = project(layout, at)
+  return (
+    <text className="iso-floor-text" transform={`matrix(0.894 0.447 -0.894 0.447 ${x.toFixed(1)} ${y.toFixed(1)})`}>
+      {children}
+    </text>
+  )
+}
+
+interface LabelProps {
+  layout: Layout
+  at: Floor
+  z: number
+  title: string
+  meta?: string
+  anchor?: 'start' | 'middle'
+}
+
+function Label({ layout, at, z, title, meta, anchor = 'middle' }: LabelProps) {
+  const [x, y] = project(layout, at, z)
+  return (
+    <text className="iso-label" x={x} y={meta ? y - 15 : y} textAnchor={anchor}>
+      {title}
+      {meta && (
+        <tspan className="iso-label__meta" x={x} dy="15">
+          {meta}
+        </tspan>
+      )}
+    </text>
+  )
+}
+
+function Database({ layout, at, height }: { layout: Layout; at: Floor; height: number }) {
+  const [x, floor] = project(layout, at)
+  const rx = layout.unit * 0.86
+  const ry = rx / 2
+  const arc = (y: number) => `M${x - rx} ${y}A${rx} ${ry} 0 0 0 ${x + rx} ${y}`
+  return (
+    <g className="iso-db">
+      <path className="iso-db__side" d={`${arc(floor)}V${floor - height}H${x - rx}Z`} />
+      <path className="iso-db__seam" d={arc(floor - height / 3) + arc(floor - (height * 2) / 3)} />
+      <ellipse className="iso-db__top" cx={x} cy={floor - height} rx={rx} ry={ry} />
+    </g>
+  )
+}
+
+// Pantalla del panel: una barra por nodo con su uso de CPU.
+function Screen({ layout, at: [x, y], nodes }: { layout: Layout; at: Floor; nodes: NodeSummary[] }) {
+  const height = layout.compact ? 40 : 70
+  const foot = layout.compact ? 5 : 9
+  const half = layout.compact ? 1.15 : 1.25
+  const depth = 0.16
+  const front = (u: number, v: number) =>
+    project(layout, [x - half + u * half * 2, y + depth], foot + v * height)
+  const slot = 0.84 / Math.max(1, nodes.length)
+  return (
+    <g>
+      <Box layout={layout} at={[x, y]} half={0.5} height={foot} />
+      <polygon
+        className="iso-screen__side"
+        points={pointList([
+          front(1, 0),
+          front(1, 1),
+          project(layout, [x + half, y - depth], foot + height),
+          project(layout, [x + half, y - depth], foot),
+        ])}
+      />
+      <polygon
+        className="iso-screen__side"
+        points={pointList([
+          front(0, 1),
+          front(1, 1),
+          project(layout, [x + half, y - depth], foot + height),
+          project(layout, [x - half, y - depth], foot + height),
+        ])}
+      />
+      <polygon className="iso-screen" points={pointList([front(0, 0), front(1, 0), front(1, 1), front(0, 1)])} />
+      {nodes.map((node, i) => {
+        const u0 = 0.08 + i * slot + slot * 0.15
+        const u1 = u0 + slot * 0.7
+        const v = 0.12 + (node.status === 'active' ? Math.min(100, Math.max(6, node.cpuPct)) / 100 : 0.02) * 0.76
+        return (
+          <polygon
+            key={node.nodeId}
+            fill={node.status === 'active' ? nodeLineColor(i) : 'var(--mute)'}
+            points={pointList([front(u0, 0.12), front(u1, 0.12), front(u1, v), front(u0, v)])}
+          />
+        )
+      })}
+    </g>
+  )
+}
+
+export function SystemTopologyMap({ nodes, liveState, onSelectNode }: SystemTopologyMapProps) {
+  const narrow = useSyncExternalStore(subscribeNarrow, isNarrow, () => false)
+  const [paused, setPaused] = useState(false)
+
   if (nodes.length === 0) {
     return null
   }
 
-  const count = nodes.length
+  const layout = narrow ? NARROW : WIDE
   const isLive = liveState === 'live'
-  const activeCount = nodes.filter((n) => n.status === 'active').length
-  const hasActiveNodes = activeCount > 0
+  const { server, influx, api, panel } = layout
+  const middle = (nodes.length - 1) / 2
+  // Con muchos nodos se juntan para ocupar el mismo espacio que cinco.
+  const step = Math.min(layout.nodeStep, (layout.nodeStep * 4) / Math.max(1, nodes.length - 1))
+  const half = Math.min(layout.nodeHalf, step * 0.4)
+  const lane = Math.min(0.3, 1.2 / nodes.length)
+  const bodyHeight = layout.compact ? 9 : 16
+  const maxCpuHeight = layout.compact ? 26 : 46
+  const towerHeight = layout.compact ? 44 : 84
 
-  // Coordenadas maestras del escenario isométrico (1140 x 370).
-  const server = { x: 528, y: 196 }
-  const influx = { x: 748, y: 118 }
-  const api = { x: 836, y: 248 }
-  const panel = { x: 1028, y: 184 }
+  const toApi: Floor[] = [server, [server[0], api[1]], api]
+  const toPanel: Floor[] = [api, [api[0], panel[1]], panel]
+  const storePath = floorPath(layout, [server, influx])
+  const livePath = floorPath(layout, toApi)
+  const panelPath = floorPath(layout, toPanel)
+  const historyPath = floorPath(layout, [influx, [influx[0], api[1]], api])
 
-  // Distribución isométrica escalonada de los nodos en el flanco izquierdo.
   const routes = nodes.map((node, i) => {
-    const t = count === 1 ? 0.5 : i / (count - 1)
-    const y = Math.round(count <= 2 ? 118 + t * 144 : 74 + t * 212)
-    const x = Math.round(196 + i * (count <= 2 ? 36 : 18))
-    const arrivalOffset = (i - (count - 1) / 2) * 11
-    const targetY = Math.round(server.y - 4 + arrivalOffset)
-    const startX = x + 36
-    const startY = y + 4
-    const bendX = Math.max(startX + 42, Math.round(456 - Math.abs(targetY - startY) * 0.85))
-    const path = `M${startX} ${startY} L${bendX} ${startY} L468 ${targetY} L${server.x - 42} ${targetY}`
-    const lineClass = LINE_CLASSES[i % LINE_CLASSES.length] ?? 'b'
-    return { node, x, y, path, lineClass, delaySec: -(i * 0.9) }
+    const offset = i - middle
+    const at: Floor = [0, layout.nodesMiddle + offset * step]
+    const arrival = server[1] + offset * lane
+    // Las líneas exteriores giran más lejos: así ninguna cruza a otra.
+    const bend = layout.bendX + Math.abs(offset) * lane * 1.6
+    const route: Floor[] = [at, [bend, at[1]], [bend, arrival], [server[0], arrival]]
+    return {
+      node,
+      at,
+      color: nodeLineColor(i),
+      active: node.status === 'active',
+      path: floorPath(layout, route),
+      fullPath: floorPath(layout, [...route, ...toApi, ...toPanel.slice(1)]),
+    }
   })
-
-  // Rutas isométricas del núcleo hacia persistencia, API y panel.
-  const serverToInflux = `M${server.x + 40} ${server.y - 16} L638 ${server.y - 16} L682 ${influx.y + 4} L${influx.x - 32} ${influx.y + 4}`
-  const influxToApi = `M${influx.x + 28} ${influx.y + 12} L796 ${influx.y + 12} L816 ${api.y - 26}`
-  const serverToApiLive = `M${server.x + 40} ${server.y + 14} L650 ${server.y + 14} L702 ${api.y + 4} L${api.x - 38} ${api.y + 4}`
-  const apiToPanel = `M${api.x + 36} ${api.y - 4} L926 ${api.y - 4} L962 ${panel.y + 8} L${panel.x - 36} ${panel.y + 8}`
+  const firstY = routes[0]?.at[1] ?? 0
+  const lastY = routes[routes.length - 1]?.at[1] ?? 0
 
   return (
-    <section className="topology" aria-label="Flujo de telemetría en vivo">
+    <section className="topology" aria-label="Recorrido de las métricas en vivo">
       <div className="topology__head">
         <div>
-          <h2 className="section-heading">Topología en vivo</h2>
+          <h2 className="section-heading">Recorrido en vivo</h2>
           <p className="topology__subtitle">
-            Flujo gRPC desde cada agente hacia el servidor central, persistencia en InfluxDB y canal WebSocket
+            {isLive
+              ? 'Cada punto es un lote que el servidor acaba de recibir. La altura de cada columna es el uso de CPU.'
+              : 'Sin conexión en vivo: el mapa muestra el último estado conocido.'}
           </p>
         </div>
-        <div className="topology__legend" aria-hidden="true">
-          <span className="topology__legend-item">
-            <span className="topology__legend-dot topology__legend-dot--grpc" />
-            Lotes gRPC (5 s)
-          </span>
-          <span className="topology__legend-item">
-            <span className="topology__legend-dot topology__legend-dot--ws" />
-            Flujo en vivo (/ws/live)
-          </span>
-        </div>
+        {isLive && (
+          <button type="button" className="topology__pause" onClick={() => setPaused((value) => !value)}>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d={paused ? 'M5 3.2v9.6L12.6 8Z' : 'M4 3h3v10H4zM9 3h3v10H9z'} />
+            </svg>
+            {paused ? 'Reanudar animación' : 'Pausar animación'}
+          </button>
+        )}
       </div>
 
       <svg
-        className="topology__svg"
-        viewBox="0 0 1140 370"
-        role="img"
-        aria-label="Mapa isométrico 3D del flujo de señales desde los nodos activos hacia el servidor central, InfluxDB, API y panel web"
+        className={`topology__svg ${layout.compact ? 'topology__svg--compact' : ''}`}
+        viewBox={`0 0 ${layout.width} ${layout.height}`}
+        role="group"
+        aria-label="Los nodos envían sus lotes a ingesta-grpc, que los guarda en InfluxDB y los pasa en vivo a la API y al panel web"
       >
-        <defs>
-          {/* Patrón de rejilla isométrica sutil en el plano base */}
-          <pattern id="iso-floor-grid" width="48" height="27.71" patternUnits="userSpaceOnUse">
-            <path
-              className="iso-grid-line"
-              d="M0 13.85 L24 0 L48 13.85 L24 27.71 Z"
-              fill="none"
-            />
-          </pattern>
+        <Slab layout={layout} area={[-1.1, firstY - 1.1, 1.1, lastY + 1.1]} />
+        <Slab layout={layout} area={layout.plate} />
+        {!layout.compact && (
+          <FloorText layout={layout} at={[layout.plate[0] + 0.5, layout.plate[3] - 0.25]}>
+            Servidor central
+          </FloorText>
+        )}
 
-          {/* Resplandor suave para paquetes en tránsito */}
-          <filter id="packet-glow" x="-80%" y="-80%" width="260%" height="260%">
-            <feGaussianBlur stdDeviation="3.2" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-
-        {/* Plano base isométrico con máscara suave en bordes */}
-        <rect className="iso-floor" x="16" y="12" width="1108" height="346" rx="8" fill="url(#iso-floor-grid)" />
-
-        {/* === RUTAS ISOMÉTRICAS === */}
-        {/* Servidor -> InfluxDB (persistencia) */}
-        <path className="iso-track iso-track--backbone" d={serverToInflux} />
-        <path className="iso-track iso-track--flow" d={serverToInflux} />
-
-        {/* InfluxDB -> API (consultas Flux) */}
-        <path className="iso-track iso-track--backbone" d={influxToApi} />
-
-        {/* Servidor -> API (canal en vivo WebSocket) */}
-        <path
-          className={`iso-track iso-track--live ${isLive ? '' : 'iso-track--muted'}`}
-          d={serverToApiLive}
-        />
-
-        {/* API -> Panel web */}
-        <path className="iso-track iso-track--backbone" d={apiToPanel} />
-        {isLive && <path className="iso-track iso-track--live-thin" d={apiToPanel} />}
-
-        {/* Rutas de cada nodo hacia Servidor central */}
-        {routes.map(({ node, path, lineClass }) => {
-          const active = node.status === 'active'
-          return (
-            <g key={`route-${node.nodeId}`}>
-              <path
-                className={`iso-track iso-track--${lineClass} ${active ? '' : 'iso-track--inactive'}`}
-                d={path}
-              />
-              {active && (
-                <path className={`iso-track-energy iso-track-energy--${lineClass}`} d={path} />
-              )}
-            </g>
-          )
-        })}
-
-        {/* === PAQUETES DE DATOS EN TRÁNSITO (con doble pulso escalonado) === */}
-        {routes.map(({ node, path, lineClass, delaySec }) => {
-          if (node.status !== 'active') {
-            return null
-          }
-          return (
-            <g key={`packets-${node.nodeId}`} filter="url(#packet-glow)">
-              <circle
-                className={`iso-packet iso-packet--${lineClass}`}
-                r="4.6"
-                style={
-                  {
-                    offsetPath: `path("${path}")`,
-                    animationDelay: `${delaySec.toFixed(2)}s`,
-                  } as CSSProperties
-                }
-              />
-              <circle
-                className={`iso-packet iso-packet--${lineClass} iso-packet--secondary`}
-                r="3.2"
-                style={
-                  {
-                    offsetPath: `path("${path}")`,
-                    animationDelay: `${(delaySec - 1.65).toFixed(2)}s`,
-                  } as CSSProperties
-                }
-              />
-            </g>
-          )
-        })}
-
-        {/* Paquetes de persistencia Servidor -> InfluxDB */}
-        {hasActiveNodes && (
-          <circle
-            className="iso-packet iso-packet--backbone"
-            r="3.8"
-            filter="url(#packet-glow)"
-            style={{ offsetPath: `path("${serverToInflux}")` } as CSSProperties}
+        <path className="iso-track iso-track--history" d={historyPath} />
+        <path className="iso-track iso-track--main" d={storePath} />
+        <path className={`iso-track iso-track--main ${isLive ? '' : 'iso-track--off'}`} d={livePath} />
+        <path className={`iso-track iso-track--main ${isLive ? '' : 'iso-track--off'}`} d={panelPath} />
+        {routes.map(({ node, path, color, active }) => (
+          <path
+            key={node.nodeId}
+            className={`iso-track ${active ? '' : 'iso-track--off'}`}
+            style={active ? { stroke: color } : undefined}
+            d={path}
           />
-        )}
+        ))}
 
-        {/* Paquetes en vivo Servidor -> API -> Panel web */}
-        {isLive && hasActiveNodes && (
-          <g filter="url(#packet-glow)">
-            <circle
-              className="iso-packet iso-packet--live"
-              r="4.4"
-              style={{ offsetPath: `path("${serverToApiLive}")` } as CSSProperties}
-            />
-            <circle
-              className="iso-packet iso-packet--live"
-              r="4.2"
-              style={
-                {
-                  offsetPath: `path("${apiToPanel}")`,
-                  animationDelay: '-0.9s',
-                } as CSSProperties
-              }
-            />
-          </g>
-        )}
+        {/* La clave cambia con cada lote: React vuelve a crear los puntos y su animación empieza de nuevo. */}
+        {isLive &&
+          !paused &&
+          routes.map(({ node, fullPath, color, active }) =>
+            active ? (
+              <g key={`${node.nodeId}-${node.lastHeartbeatMs}`} style={{ '--packet': color } as CSSProperties}>
+                <circle className="iso-packet" r={layout.compact ? 4 : 6.5} style={{ offsetPath: `path("${fullPath}")` }} />
+                <circle
+                  className="iso-packet iso-packet--store"
+                  r={layout.compact ? 3.2 : 5}
+                  style={{ offsetPath: `path("${storePath}")` }}
+                />
+              </g>
+            ) : null,
+          )}
 
-        {/* === MÓDULOS 3D ISOMÉTRICOS DE CADA NODO === */}
-        {routes.map(({ node, x, y, lineClass }) => {
-          const active = node.status === 'active'
-          const cpuHeight = Math.max(4, Math.min(24, (node.cpuPct / 100) * 24))
+        {/* De atrás hacia delante, para que las piezas cercanas tapen a las lejanas. */}
+        {routes.map(({ node, at, color, active }) => {
+          const cpu = Math.min(100, Math.max(0, node.cpuPct))
+          const cpuHeight = active ? 3 + (cpu / 100) * maxCpuHeight : 0
           return (
             <g
-              key={`node-${node.nodeId}`}
+              key={node.nodeId}
               className={`iso-node ${active ? '' : 'iso-node--inactive'}`}
               role="button"
               tabIndex={0}
@@ -290,181 +381,48 @@ export function SystemTopologyMap({
                 }
               }}
             >
-              {/* Onda de latido sobre el suelo */}
+              <Box layout={layout} at={at} half={half} height={bodyHeight} />
               {active && (
-                <ellipse
-                  className={`iso-ping iso-ping--${lineClass}`}
-                  cx={x}
-                  cy={y + 8}
-                  rx="38"
-                  ry="20"
-                />
+                <Box layout={layout} at={at} half={half * 0.58} height={cpuHeight} base={bodyHeight} color={color} />
               )}
-              {/* Sombra de contacto */}
-              <ellipse className="iso-shadow" cx={x} cy={y + 11} rx="38" ry="18" />
-
-              {/* Bloque base del servidor del nodo */}
-              <g className="iso-node__lift">
-                <IsoPrism
-                  cx={x}
-                  cy={y + 4}
-                  rx={34}
-                  ry={17}
-                  h={16}
-                  topClass="iso-face-top"
-                  leftClass="iso-face-left"
-                  rightClass="iso-face-right"
-                />
-
-                {/* Tira LED frontal del estado */}
-                <line
-                  className={`iso-led ${active ? `iso-led--${lineClass}` : 'iso-led--inactive'}`}
-                  x1={x - 24}
-                  y1={y + 6}
-                  x2={x - 8}
-                  y2={y + 14}
-                />
-
-                {/* Columna 3D viva proporcional al uso de CPU */}
-                {active && (
-                  <IsoPrism
-                    cx={x + 2}
-                    cy={y - 12}
-                    rx={11}
-                    ry={5.5}
-                    h={cpuHeight}
-                    topClass={`iso-bar-top iso-bar-top--${lineClass}`}
-                    leftClass={`iso-bar-left iso-bar-left--${lineClass}`}
-                    rightClass={`iso-bar-right iso-bar-right--${lineClass}`}
-                  />
-                )}
-              </g>
-
-              {/* Etiqueta flotante del nodo */}
-              <text className="iso-title" x={x - 48} y={y - 16} textAnchor="end">
-                {node.nodeId}
-              </text>
-              <text className="iso-meta" x={x - 48} y={y + 2} textAnchor="end">
-                {active ? `CPU ${formatCpu(node.cpuPct)}` : 'Inactivo'}
-              </text>
+              <Label
+                layout={layout}
+                at={at}
+                z={bodyHeight + cpuHeight + half * layout.unit * 0.58 + (layout.compact ? 5 : 10)}
+                title={layout.compact ? node.nodeId.replace(/^nodo-/, '') : node.nodeId}
+                meta={layout.compact ? undefined : active ? `${node.cpuPct.toFixed(1).replace('.', ',')} % CPU` : 'inactivo'}
+              />
             </g>
           )
         })}
 
-        {/* === SERVIDOR CENTRAL (torre isométrica de 3 niveles) === */}
-        <g className="iso-hub">
-          <ellipse className="iso-shadow" cx={server.x} cy={server.y + 24} rx="52" ry="25" />
-          <IsoPrism
-            cx={server.x}
-            cy={server.y + 16}
-            rx={44}
-            ry={22}
-            h={14}
-            topClass="iso-hub-top"
-            leftClass="iso-hub-left"
-            rightClass="iso-hub-right"
-          />
-          <IsoPrism
-            cx={server.x}
-            cy={server.y - 2}
-            rx={44}
-            ry={22}
-            h={14}
-            topClass="iso-hub-top"
-            leftClass="iso-hub-left"
-            rightClass="iso-hub-right"
-          />
-          <IsoPrism
-            cx={server.x}
-            cy={server.y - 20}
-            rx={44}
-            ry={22}
-            h={14}
-            topClass="iso-hub-top-accent"
-            leftClass="iso-hub-left"
-            rightClass="iso-hub-right"
-          />
-          {/* Indicadores activos de la torre central */}
-          <line className="iso-led iso-led--b" x1={server.x - 32} y1={server.y + 14} x2={server.x - 10} y2={server.y + 25} />
-          <line className="iso-led iso-led--d" x1={server.x - 32} y1={server.y - 4} x2={server.x - 10} y2={server.y + 7} />
-          <text className="iso-title" x={server.x} y={server.y - 68} textAnchor="middle">
-            Servidor central
-          </text>
-          <text className="iso-meta" x={server.x} y={server.y - 51} textAnchor="middle">
-            ingesta-grpc
-          </text>
-        </g>
-
-        {/* === INFLUXDB (cilindro 3D de series temporales) === */}
+        <Screen layout={layout} at={panel} nodes={nodes} />
+        <Box layout={layout} at={api} half={0.8} height={layout.compact ? 14 : 26} />
         <g>
-          <ellipse className="iso-shadow" cx={influx.x} cy={influx.y + 16} rx="36" ry="17" />
-          <IsoCylinder cx={influx.x} cy={influx.y + 8} rx={30} ry={14} h={34} />
-          <text className="iso-title" x={influx.x} y={influx.y - 48} textAnchor="middle">
-            InfluxDB
-          </text>
-          <text className="iso-meta" x={influx.x} y={influx.y - 31} textAnchor="middle">
-            retención 30 d
-          </text>
+          {[0, 1, 2].map((level) => (
+            <Box
+              key={level}
+              layout={layout}
+              at={server}
+              half={layout.serverHalf}
+              height={towerHeight / 3 - 4}
+              base={(level * towerHeight) / 3}
+            />
+          ))}
         </g>
+        <Database layout={layout} at={influx} height={layout.compact ? 30 : 54} />
 
-        {/* === API CONSULTA (pasarela REST + WebSocket) === */}
-        <g>
-          <ellipse className="iso-shadow" cx={api.x} cy={api.y + 16} rx="42" ry="20" />
-          <IsoPrism
-            cx={api.x}
-            cy={api.y + 8}
-            rx={36}
-            ry={18}
-            h={22}
-            topClass="iso-face-top"
-            leftClass="iso-face-left"
-            rightClass="iso-face-right"
-          />
-          <line
-            className={`iso-led ${isLive ? 'iso-led--d' : 'iso-led--inactive'}`}
-            x1={api.x - 24}
-            y1={api.y + 8}
-            x2={api.x - 6}
-            y2={api.y + 17}
-          />
-          <text className="iso-title" x={api.x} y={api.y + 46} textAnchor="middle">
-            API
-          </text>
-          <text className="iso-meta" x={api.x} y={api.y + 63} textAnchor="middle">
-            {isLive ? 'REST · WS en vivo' : 'REST'}
-          </text>
-        </g>
-
-        {/* === PANEL WEB (terminal isométrico final) === */}
-        <g>
-          <ellipse className="iso-shadow" cx={panel.x} cy={panel.y + 18} rx="42" ry="20" />
-          <IsoPrism
-            cx={panel.x}
-            cy={panel.y + 10}
-            rx={36}
-            ry={18}
-            h={10}
-            topClass="iso-face-top"
-            leftClass="iso-face-left"
-            rightClass="iso-face-right"
-          />
-          {/* Pantalla iluminada sobre la base */}
-          <polygon
-            className={`iso-screen ${isLive ? 'iso-screen--live' : ''}`}
-            points={`${panel.x},${panel.y - 12} ${panel.x + 26},${panel.y + 1} ${panel.x},${panel.y + 14} ${panel.x - 26},${panel.y + 1}`}
-          />
-          <text className="iso-title" x={panel.x} y={panel.y - 30} textAnchor="middle">
-            Panel web
-          </text>
-          <text className="iso-meta" x={panel.x} y={panel.y - 13} textAnchor="middle">
-            {isLive ? 'sincronizado' : 'solo consulta'}
-          </text>
-        </g>
-
-        {/* Etiqueta contextual del canal en vivo */}
-        <text className="iso-rail-caption" x="668" y="274" textAnchor="middle">
-          {isLive ? 'datos en vivo (/ws/live)' : 'canal en vivo inactivo'}
-        </text>
+        <Label layout={layout} at={panel} z={layout.compact ? 66 : 112} title="Panel web" />
+        <Label layout={layout} at={api} z={layout.compact ? 37 : 70} title="API" />
+        {/* A la derecha de la torre: por la izquierda llegan las líneas de los nodos. */}
+        <Label
+          layout={layout}
+          at={[server[0] + layout.serverHalf * 0.75, server[1] - layout.serverHalf * 0.75]}
+          z={towerHeight + (layout.compact ? 10 : 22)}
+          title={layout.compact ? 'Servidor' : 'ingesta-grpc'}
+          anchor="start"
+        />
+        <Label layout={layout} at={influx} z={layout.compact ? 46 : 82} title="InfluxDB" />
       </svg>
     </section>
   )

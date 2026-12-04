@@ -1,8 +1,9 @@
 // Vista de overhead del agente: tabla de cumplimiento p95 y gráficos frente a los umbrales
 // de la Tabla 4.2 (Figura 4.15, issue #32).
 
+import { nodeLineColor } from '../nodeColors'
 import { MultiSeriesChart } from './MultiSeriesChart'
-import type { OverheadViewData } from '../types/telemetry'
+import type { NamedSeries, OverheadViewData } from '../types/telemetry'
 
 interface OverheadViewProps {
   windowLabel: string
@@ -29,6 +30,11 @@ function ComplianceBadge({ ok, label }: { ok: boolean; label: string }) {
       {ok ? '✓' : '✗'}
     </span>
   )
+}
+
+// Las series llegan ordenadas por nodo, igual que las tarjetas y el mapa.
+function withNodeColors(series: NamedSeries[] = []): NamedSeries[] {
+  return series.map((item, index) => ({ ...item, color: nodeLineColor(index) }))
 }
 
 export function OverheadView({ windowLabel, data, loading }: OverheadViewProps) {
@@ -111,19 +117,19 @@ export function OverheadView({ windowLabel, data, loading }: OverheadViewProps) 
         <MultiSeriesChart
           title="CPU del agente por nodo (%)"
           unit="%"
-          series={data?.cpuByNode ?? []}
+          series={withNodeColors(data?.cpuByNode)}
           threshold={{ value: CPU_LIMIT_PCT, label: 'umbral 2 %' }}
         />
         <MultiSeriesChart
           title="RAM del agente por nodo (MB)"
           unit="MB"
-          series={data?.ramByNode ?? []}
+          series={withNodeColors(data?.ramByNode)}
           threshold={{ value: RAM_LIMIT_MB, label: 'umbral 50 MB' }}
         />
         <MultiSeriesChart
           title="Ancho de banda de telemetría por nodo (kbps)"
           unit="kbps"
-          series={data?.bandwidthByNode ?? []}
+          series={withNodeColors(data?.bandwidthByNode)}
           threshold={{ value: BANDWIDTH_LIMIT_KBPS, label: 'umbral 1 % del enlace' }}
         />
       </section>

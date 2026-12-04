@@ -11,7 +11,7 @@ interface SparklineProps {
 
 const WIDTH = 320
 const HEIGHT = 52
-const PAD_X = 6
+const PAD_X = 0
 const PAD_Y = 6
 
 export function Sparkline({ points, label, muted = false }: SparklineProps) {
@@ -59,6 +59,7 @@ export function Sparkline({ points, label, muted = false }: SparklineProps) {
     <svg
       className={`sparkline ${muted ? 'sparkline--muted' : ''}`}
       viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+      preserveAspectRatio="none"
       role="img"
       aria-label={label}
     >
@@ -86,11 +87,7 @@ export function Sparkline({ points, label, muted = false }: SparklineProps) {
       {areaPath && (
         <path className="sparkline__area" d={areaPath} fill={`url(#${gradientId})`} />
       )}
-      <path className="sparkline__line" d={linePath} />
-      {last && !muted && (
-        <circle className="sparkline__pulse" cx={last.x} cy={last.y} r="3" />
-      )}
-      {last && <circle className="sparkline__dot" cx={last.x} cy={last.y} r="3" />}
+      <path className="sparkline__line" d={linePath} vectorEffect="non-scaling-stroke" />
     </svg>
   )
 }

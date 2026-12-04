@@ -1,48 +1,63 @@
-/* Diseño minimalista de monitoreo con tokens refinados de telemetria-uru.tech (claro/oscuro). */
+/* Estilos del tablero. Identidad visual: docs/identidad/README.md. */
 :root {
   color-scheme: light dark;
-  --bg: #f8f9fb;
-  --surface: #ffffff;
-  --ink: #111318;
-  --soft: #eef0f4;
-  --mute: #646a76;
-  --hairline: color-mix(in srgb, var(--ink) 10%, transparent);
-  --hairline-strong: color-mix(in srgb, var(--ink) 20%, transparent);
 
-  /* Cinco colores de línea (telemetria-uru.tech, calibrados para lectura prolongada) */
-  --line-a: #dc352e;
-  --line-b: #2563eb;
-  --line-c: #d98a00;
-  --line-d: #0d9668;
-  --line-e: #7c3aed;
+  /* Paleta de docs/identidad, la misma de telemetria-uru.tech. */
+  --bg: #f0f1f3;
+  --surface: #fff;
+  --ink: #101114;
+  --soft: #f0f1f3;
+  --mute: #4d515a;
+  --hairline: color-mix(in srgb, var(--ink) 11%, transparent);
+  --hairline-strong: color-mix(in srgb, var(--ink) 24%, transparent);
 
+  --line-a: #e6261f;
+  --line-b: #0a5cff;
+  --line-c: #ffb400;
+  --line-d: #00a05a;
+  --line-e: #8a3ffc;
+
+  /* Estado: tonos con contraste suficiente para texto. */
   --accent: var(--line-b);
-  --ok: var(--line-d);
-  --ok-soft: color-mix(in srgb, var(--ok) 11%, transparent);
-  --warn: var(--line-c);
-  --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
-  --danger: var(--line-a);
-  --danger-soft: color-mix(in srgb, var(--danger) 11%, transparent);
+  --ok: #00713f;
+  --ok-soft: #e0f4ea;
+  --warn: #8a5a00;
+  --warn-soft: #fff1cf;
+  --danger: #c01812;
+  --danger-soft: #fde7e6;
 
-  --font-sans: 'Figtree Variable', 'Figtree', system-ui, -apple-system, sans-serif;
+  --iso-top: #fff;
+  --iso-left: #c9cdd5;
+  --iso-right: #a2a8b4;
+
+  --font-sans: 'Figtree Variable', system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0b0e13;
-    --surface: #12161f;
-    --ink: #f1f3f7;
-    --soft: #1a202c;
-    --mute: #9aa3b2;
-    --hairline: color-mix(in srgb, var(--ink) 10%, transparent);
-    --hairline-strong: color-mix(in srgb, var(--ink) 22%, transparent);
+    --bg: #0e1116;
+    --surface: #191e26;
+    --ink: #f3f4f6;
+    --soft: #262d38;
+    --mute: #b3b9c4;
 
-    --line-a: #f05a52;
-    --line-b: #5b8eff;
-    --line-c: #f5b938;
-    --line-d: #2ec28b;
-    --line-e: #a77bff;
+    --line-a: #ff5048;
+    --line-b: #4d8bff;
+    --line-c: #ffc233;
+    --line-d: #22c07a;
+    --line-e: #ac7bff;
+
+    --ok: #4fd99a;
+    --ok-soft: #14382a;
+    --warn: #ffc233;
+    --warn-soft: #3d300f;
+    --danger: #ff8a84;
+    --danger-soft: #45201f;
+
+    --iso-top: #8b95a6;
+    --iso-left: #5d6778;
+    --iso-right: #444d5c;
   }
 }
 
@@ -71,7 +86,6 @@ body {
 }
 
 .mono {
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -110,20 +124,16 @@ body {
   gap: 0.65rem;
 }
 
-.topbar__logo {
-  width: 22px;
-  height: 22px;
-  fill: none;
-  stroke-width: 2.2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.logo {
+  width: 35px;
+  height: 28px;
   flex: none;
 }
 
 .topbar__title {
   margin: 0;
-  font-size: 0.96rem;
-  font-weight: 700;
+  font-size: 1.05rem;
+  font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.1;
 }
@@ -267,26 +277,6 @@ body {
   flex: none;
 }
 
-.status-badge--active .status-badge__dot::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  border: 1.5px solid currentColor;
-  animation: badge-ping 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
-}
-
-@keyframes badge-ping {
-  0% {
-    transform: scale(0.7);
-    opacity: 0.7;
-  }
-  100% {
-    transform: scale(1.9);
-    opacity: 0;
-  }
-}
-
 .live-rail {
   position: relative;
   display: inline-block;
@@ -381,7 +371,7 @@ body {
 .custom-window__field input {
   padding: 0.38rem 0.55rem;
   border: 1px solid var(--hairline-strong);
-  border-radius: 3px;
+  border-radius: 8px;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-mono);
@@ -391,7 +381,7 @@ body {
 .custom-window__apply {
   padding: 0.42rem 0.95rem;
   border: 1px solid var(--ink);
-  border-radius: 3px;
+  border-radius: 8px;
   background: var(--ink);
   color: var(--bg);
   font-family: inherit;
@@ -449,7 +439,7 @@ body {
   font-weight: 600;
 }
 
-/* ---------- Mapa topológico isométrico 3D en vivo ---------- */
+/* ---------- Mapa isométrico en vivo ---------- */
 
 .topology {
   background: var(--surface);
@@ -464,358 +454,206 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem 1.5rem;
-  padding: 0.95rem 1.4rem;
-  border-bottom: 1px solid var(--hairline);
+  padding: 0.95rem 1.4rem 0;
 }
 
 .topology__subtitle {
   margin: 0.2rem 0 0;
-  font-size: 0.78rem;
+  font-size: 0.85rem;
   color: var(--mute);
+  text-wrap: pretty;
 }
 
-.topology__legend {
+.topology__pause {
   display: inline-flex;
   align-items: center;
-  gap: 1.15rem;
-  font-size: 0.76rem;
-  font-weight: 500;
-  color: var(--mute);
+  gap: 0.45rem;
+  min-height: 36px;
+  padding: 0 0.8rem;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 0.8rem var(--font-sans);
+  cursor: pointer;
 }
 
-.topology__legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
+.topology__pause:hover {
+  background: var(--soft);
 }
 
-.topology__legend-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.topology__legend-dot--grpc {
-  background: var(--line-b);
-}
-
-.topology__legend-dot--ws {
-  background: var(--ok);
+.topology__pause svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
 }
 
 .topology__svg {
   display: block;
   width: 100%;
   height: auto;
-  padding: 0.35rem 0.5rem 0.65rem;
 }
 
-.iso-floor {
-  opacity: 0.75;
+.topology__svg--compact {
+  max-width: 480px;
+  margin-inline: auto;
 }
 
-.iso-grid-line {
-  stroke: var(--hairline);
-  stroke-width: 0.75;
+.iso-slab__top {
+  fill: var(--soft);
 }
 
-.iso-shadow {
-  fill: color-mix(in srgb, var(--ink) 9%, transparent);
+.iso-slab__edge {
+  fill: color-mix(in srgb, var(--ink) 16%, var(--soft));
 }
 
-/* Caras isométricas con sombreado direccional (luz desde arriba-izquierda) */
-.iso-face-top {
-  fill: var(--surface);
-  stroke: var(--hairline-strong);
+.iso-floor-text {
+  fill: var(--mute);
+  font: 700 19px var(--font-sans);
+  letter-spacing: -0.01em;
+}
+
+/* Luz desde arriba a la izquierda: cara superior clara, izquierda media y derecha oscura. */
+.iso-box {
+  --box-top: var(--iso-top);
+  --box-left: var(--iso-left);
+  --box-right: var(--iso-right);
+}
+
+.iso-box--color {
+  --box-top: color-mix(in srgb, var(--box) 72%, #fff);
+  --box-left: var(--box);
+  --box-right: color-mix(in srgb, var(--box) 72%, #000);
+}
+
+.iso-box polygon,
+.iso-db__top {
+  stroke: var(--box-left, var(--iso-left));
   stroke-width: 1;
   stroke-linejoin: round;
 }
 
-.iso-face-left {
-  fill: color-mix(in srgb, var(--ink) 6%, var(--surface));
-  stroke: var(--hairline-strong);
-  stroke-width: 1;
-  stroke-linejoin: round;
-}
+.iso-box__top { fill: var(--box-top); }
+.iso-box__left { fill: var(--box-left); }
+.iso-box__right { fill: var(--box-right); }
 
-.iso-face-right {
-  fill: color-mix(in srgb, var(--ink) 13%, var(--surface));
-  stroke: var(--hairline-strong);
-  stroke-width: 1;
-  stroke-linejoin: round;
-}
+.iso-db__side { fill: var(--iso-left); }
+.iso-db__top { fill: var(--iso-top); }
+.iso-db__seam { fill: none; stroke: var(--iso-right); stroke-width: 2; }
 
-.iso-face-side {
-  fill: color-mix(in srgb, var(--ink) 9%, var(--surface));
-  stroke: var(--hairline-strong);
-  stroke-width: 1;
-}
+.iso-screen { fill: #101114; }
+.iso-screen__side { fill: var(--iso-left); }
 
-.iso-ring-seam {
-  fill: none;
-  stroke: var(--hairline);
-  stroke-width: 1;
-}
-
-/* Torre central (contraste arquitectónico más profundo) */
-.iso-hub-top {
-  fill: color-mix(in srgb, var(--ink) 10%, var(--surface));
-  stroke: color-mix(in srgb, var(--ink) 32%, transparent);
-  stroke-width: 1;
-  stroke-linejoin: round;
-}
-
-.iso-hub-top-accent {
-  fill: color-mix(in srgb, var(--line-b) 14%, var(--surface));
-  stroke: color-mix(in srgb, var(--line-b) 45%, var(--hairline-strong));
-  stroke-width: 1.1;
-  stroke-linejoin: round;
-}
-
-.iso-hub-left {
-  fill: color-mix(in srgb, var(--ink) 16%, var(--surface));
-  stroke: color-mix(in srgb, var(--ink) 30%, transparent);
-  stroke-width: 1;
-  stroke-linejoin: round;
-}
-
-.iso-hub-right {
-  fill: color-mix(in srgb, var(--ink) 24%, var(--surface));
-  stroke: color-mix(in srgb, var(--ink) 30%, transparent);
-  stroke-width: 1;
-  stroke-linejoin: round;
-}
-
-/* Pantalla isométrica del Panel web */
-.iso-screen {
-  fill: color-mix(in srgb, var(--ink) 8%, var(--surface));
-  stroke: var(--hairline-strong);
-  stroke-width: 1;
-}
-
-.iso-screen--live {
-  fill: color-mix(in srgb, var(--ok) 22%, var(--surface));
-  stroke: color-mix(in srgb, var(--ok) 65%, transparent);
-}
-
-/* Columnas 3D vivas de CPU por nodo */
-.iso-bar-top--a { fill: color-mix(in srgb, var(--line-a) 78%, #fff); }
-.iso-bar-left--a { fill: var(--line-a); }
-.iso-bar-right--a { fill: color-mix(in srgb, var(--line-a) 72%, #000); }
-
-.iso-bar-top--b { fill: color-mix(in srgb, var(--line-b) 78%, #fff); }
-.iso-bar-left--b { fill: var(--line-b); }
-.iso-bar-right--b { fill: color-mix(in srgb, var(--line-b) 72%, #000); }
-
-.iso-bar-top--c { fill: color-mix(in srgb, var(--line-c) 78%, #fff); }
-.iso-bar-left--c { fill: var(--line-c); }
-.iso-bar-right--c { fill: color-mix(in srgb, var(--line-c) 72%, #000); }
-
-.iso-bar-top--d { fill: color-mix(in srgb, var(--line-d) 78%, #fff); }
-.iso-bar-left--d { fill: var(--line-d); }
-.iso-bar-right--d { fill: color-mix(in srgb, var(--line-d) 72%, #000); }
-
-.iso-bar-top--e { fill: color-mix(in srgb, var(--line-e) 78%, #fff); }
-.iso-bar-left--e { fill: var(--line-e); }
-.iso-bar-right--e { fill: color-mix(in srgb, var(--line-e) 72%, #000); }
-
-/* Tiras LED frontales */
-.iso-led {
-  stroke-width: 2.6;
-  stroke-linecap: round;
-}
-
-.iso-led--a { stroke: var(--line-a); }
-.iso-led--b { stroke: var(--line-b); }
-.iso-led--c { stroke: var(--line-c); }
-.iso-led--d { stroke: var(--line-d); }
-.iso-led--e { stroke: var(--line-e); }
-.iso-led--inactive { stroke: var(--danger); opacity: 0.45; }
-
-/* Rutas ópticas isométricas */
 .iso-track {
   fill: none;
-  stroke-width: 2.5;
-  stroke-linecap: round;
+  stroke-width: 7;
   stroke-linejoin: round;
-}
-
-.iso-track--a { stroke: color-mix(in srgb, var(--line-a) 32%, transparent); }
-.iso-track--b { stroke: color-mix(in srgb, var(--line-b) 32%, transparent); }
-.iso-track--c { stroke: color-mix(in srgb, var(--line-c) 34%, transparent); }
-.iso-track--d { stroke: color-mix(in srgb, var(--line-d) 34%, transparent); }
-.iso-track--e { stroke: color-mix(in srgb, var(--line-e) 32%, transparent); }
-
-.iso-track--backbone {
-  stroke: var(--hairline-strong);
-  stroke-width: 2.2;
-}
-
-.iso-track--flow {
-  stroke: color-mix(in srgb, var(--ink) 35%, transparent);
-  stroke-width: 1.6;
-  stroke-dasharray: 4 12;
-  animation: iso-dash 2.2s linear infinite;
-}
-
-.iso-track--live {
-  stroke: color-mix(in srgb, var(--ok) 48%, transparent);
-  stroke-width: 2.4;
-  stroke-dasharray: 5 8;
-  animation: iso-dash 1.6s linear infinite;
-}
-
-.iso-track--live-thin {
-  stroke: color-mix(in srgb, var(--ok) 55%, transparent);
-  stroke-width: 1.6;
-  stroke-dasharray: 4 10;
-  animation: iso-dash 1.4s linear infinite;
-}
-
-.iso-track--inactive {
-  stroke: var(--hairline-strong);
-  stroke-dasharray: 4 7;
-  opacity: 0.55;
-}
-
-.iso-track--muted {
-  stroke: var(--hairline-strong);
-  animation: none;
-  opacity: 0.45;
-}
-
-.iso-track-energy {
-  fill: none;
-  stroke-width: 2;
-  stroke-dasharray: 6 18;
   stroke-linecap: round;
-  animation: iso-dash 1.8s linear infinite;
 }
 
-.iso-track-energy--a { stroke: color-mix(in srgb, var(--line-a) 65%, transparent); }
-.iso-track-energy--b { stroke: color-mix(in srgb, var(--line-b) 65%, transparent); }
-.iso-track-energy--c { stroke: color-mix(in srgb, var(--line-c) 65%, transparent); }
-.iso-track-energy--d { stroke: color-mix(in srgb, var(--line-d) 65%, transparent); }
-.iso-track-energy--e { stroke: color-mix(in srgb, var(--line-e) 65%, transparent); }
+.topology__svg--compact .iso-track {
+  stroke-width: 4;
+}
 
-@keyframes iso-dash {
-  to {
-    stroke-dashoffset: -48;
+.iso-track--main {
+  stroke: var(--ink);
+}
+
+/* Consultas del historial: ocurren al abrir una vista, no con cada lote. */
+.iso-track--history {
+  stroke: var(--mute);
+  stroke-width: 3;
+  stroke-dasharray: 0.5 9;
+}
+
+.topology__svg--compact .iso-track--history {
+  stroke-width: 2.4;
+  stroke-dasharray: 0.5 6;
+}
+
+.iso-track--off {
+  stroke: color-mix(in srgb, var(--ink) 26%, var(--surface));
+}
+
+.iso-packet {
+  fill: #fff;
+  stroke: var(--packet);
+  stroke-width: 4;
+  offset-rotate: 0deg;
+  opacity: 0;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: iso-travel 3.6s cubic-bezier(0.45, 0.1, 0.55, 0.9) both;
   }
 }
 
-/* Paquetes luminosos viajando por las rutas 3D */
-.iso-packet {
-  offset-rotate: 0deg;
-  animation: iso-travel 3.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+.topology__svg--compact .iso-packet {
+  stroke-width: 2.6;
 }
 
-.iso-packet--secondary {
-  opacity: 0.65;
-}
-
-.iso-packet--a { fill: var(--line-a); }
-.iso-packet--b { fill: var(--line-b); }
-.iso-packet--c { fill: var(--line-c); }
-.iso-packet--d { fill: var(--line-d); }
-.iso-packet--e { fill: var(--line-e); }
-.iso-packet--backbone {
-  fill: var(--ink);
-  animation-duration: 2.8s;
-}
-.iso-packet--live {
-  fill: var(--ok);
-  animation-duration: 2.1s;
+.iso-packet--store {
+  animation-duration: 1s;
+  animation-delay: 1.75s;
 }
 
 @keyframes iso-travel {
-  0% {
+  from {
     offset-distance: 0%;
-    opacity: 0;
-  }
-  10% {
     opacity: 1;
   }
-  90% {
+  96% {
     opacity: 1;
   }
-  100% {
+  to {
     offset-distance: 100%;
     opacity: 0;
   }
 }
 
-/* Onda de latido en el suelo de cada nodo activo */
-.iso-ping {
-  fill: none;
-  stroke-width: 1.5;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: iso-ping-pulse 2.8s ease-out infinite;
-}
-
-.iso-ping--a { stroke: var(--line-a); }
-.iso-ping--b { stroke: var(--line-b); }
-.iso-ping--c { stroke: var(--line-c); }
-.iso-ping--d { stroke: var(--line-d); }
-.iso-ping--e { stroke: var(--line-e); }
-
-@keyframes iso-ping-pulse {
-  0% {
-    transform: scale(0.82);
-    opacity: 0.55;
-  }
-  100% {
-    transform: scale(1.48);
-    opacity: 0;
-  }
-}
-
-/* Interacción 3D de elevación al pasar el cursor por un nodo */
 .iso-node {
   cursor: pointer;
 }
 
-.iso-node__lift {
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+.iso-node:focus-visible {
+  outline: none;
 }
 
-.iso-node:hover .iso-node__lift,
-.iso-node:focus-visible .iso-node__lift {
-  transform: translateY(-6px);
-}
-
-.iso-node:hover .iso-title {
-  fill: var(--line-b);
-}
-
-.iso-node--inactive {
-  opacity: 0.6;
-}
-
-/* Tipografía del mapa isométrico */
-.iso-title {
-  fill: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 13.5px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+.iso-node .iso-box__top {
   transition: fill 140ms ease;
 }
 
-.iso-meta {
-  fill: var(--mute);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  font-weight: 500;
+.iso-node:hover .iso-label,
+.iso-node:focus-visible .iso-label {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.iso-node:focus-visible .iso-box:first-child polygon {
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+/* El borde del color de la tarjeta mantiene legible el texto cuando pasa sobre una línea. */
+.iso-label {
+  fill: var(--ink);
+  stroke: var(--surface);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font: 700 15px var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
-.iso-rail-caption {
+.iso-label__meta {
   fill: var(--mute);
-  font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
+}
+
+.topology__svg--compact .iso-label {
+  font-size: 12.5px;
+  stroke-width: 3px;
 }
 
 /* ---------- Vista general (Figura 4.13) ---------- */
@@ -828,8 +666,24 @@ body {
 
 .node-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
   gap: 1.25rem;
+}
+
+/* En tres columnas, las filas incompletas reparten el ancho para no dejar huecos. */
+@media (min-width: 1180px) {
+  .node-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .node-card {
+    grid-column: span 2;
+  }
+
+  .node-card:nth-child(3n + 1):nth-last-child(2),
+  .node-card:nth-child(3n + 2):last-child {
+    grid-column: span 3;
+  }
 }
 
 .node-card {
@@ -892,11 +746,11 @@ body {
 
 /* Punto sutil que enlaza la tarjeta con su línea en el mapa topológico */
 .station-ring {
-  width: 9px;
-  height: 9px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: var(--surface);
-  border: 2.5px solid var(--node-line, var(--ink));
+  border: 4px solid var(--node-line, var(--ink));
   flex: none;
 }
 
@@ -968,7 +822,7 @@ body {
 }
 
 .metric-empty {
-  color: var(--hairline-strong);
+  color: var(--mute);
   font-weight: 500;
 }
 
@@ -1069,45 +923,21 @@ body {
 }
 
 .sparkline__grad-top {
-  stop-color: var(--line-b);
+  stop-color: var(--node-line, var(--line-b));
   stop-opacity: 0.16;
 }
 
 .sparkline__grad-bottom {
-  stop-color: var(--line-b);
+  stop-color: var(--node-line, var(--line-b));
   stop-opacity: 0;
 }
 
 .sparkline__line {
   fill: none;
-  stroke: var(--line-b);
-  stroke-width: 1.75;
+  stroke: var(--node-line, var(--line-b));
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-.sparkline__dot {
-  fill: var(--surface);
-  stroke: var(--line-b);
-  stroke-width: 2;
-}
-
-.sparkline__pulse {
-  fill: var(--line-b);
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: spark-ping 2.2s ease-out infinite;
-}
-
-@keyframes spark-ping {
-  0% {
-    transform: scale(1);
-    opacity: 0.45;
-  }
-  100% {
-    transform: scale(2.8);
-    opacity: 0;
-  }
 }
 
 .sparkline--muted .sparkline__grad-top {
@@ -1115,8 +945,7 @@ body {
   stop-opacity: 0.1;
 }
 
-.sparkline--muted .sparkline__line,
-.sparkline--muted .sparkline__dot {
+.sparkline--muted .sparkline__line {
   stroke: var(--mute);
 }
 
@@ -1237,13 +1066,13 @@ body {
 }
 
 .kpi-card__empty {
-  color: var(--hairline-strong);
+  color: var(--mute);
   font-weight: 500;
 }
 
 .kpi-card__sub {
   font-size: 0.75rem;
-  color: color-mix(in srgb, var(--mute) 80%, transparent);
+  color: var(--mute);
 }
 
 .kpi-card--warn .kpi-card__value {
@@ -1384,9 +1213,9 @@ body {
 }
 
 .station-ring--sm {
-  width: 8px;
-  height: 8px;
-  border-width: 2px;
+  width: 12px;
+  height: 12px;
+  border-width: 3.5px;
 }
 
 .events-table__detail {
@@ -1440,7 +1269,7 @@ body {
 .detail-header__selector select {
   padding: 0.38rem 0.75rem;
   border: 1px solid var(--hairline-strong);
-  border-radius: 3px;
+  border-radius: 8px;
   background: var(--bg);
   font-family: var(--font-sans);
   font-size: 0.92rem;
@@ -1511,7 +1340,7 @@ body {
   font-size: 0.76rem;
   font-weight: 700;
   color: var(--danger);
-  white-space: nowrap;
+  text-align: right;
 }
 
 .chart-card__empty {
@@ -1651,9 +1480,43 @@ body {
   color: var(--mute);
 }
 
-@media (max-width: 700px) {
+/* Las secciones de cuatro gráficas van de dos en dos, para no dejar una suelta. */
+@media (min-width: 761px) {
+  .charts-grid:has(> :nth-child(4):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    position: static;
+  }
+
+  .topbar__row {
+    padding-top: 0.85rem;
+    gap: 0.35rem 1rem;
+  }
+
   .topbar__tabs {
+    width: 100%;
     gap: 1rem;
+    overflow-x: auto;
+    order: 1;
+  }
+
+  .topbar__tab {
+    font-size: 0.85rem;
+    white-space: nowrap;
+  }
+
+  .topbar__controls {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .window-selector__btn {
+    padding-inline: 0.5rem;
   }
 
   .charts-grid {
@@ -1665,19 +1528,5 @@ body {
   .live-rail__dot {
     animation: none;
     transform: translateX(8px);
-  }
-
-  .iso-packet,
-  .iso-ping,
-  .sparkline__pulse,
-  .status-badge--active .status-badge__dot::after {
-    display: none;
-  }
-
-  .iso-track-energy,
-  .iso-track--flow,
-  .iso-track--live,
-  .iso-track--live-thin {
-    animation: none;
   }
 }
