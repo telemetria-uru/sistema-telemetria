@@ -409,34 +409,42 @@ body {
   gap: 1.35rem;
 }
 
-.status-bar {
+.fleet {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1.25rem;
-  padding: 0.55rem 0.9rem;
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
-  font-size: 0.82rem;
+  align-items: baseline;
+  gap: 0.15rem 1rem;
 }
 
-.status-bar__summary {
-  font-weight: 600;
-  color: var(--ink);
-  letter-spacing: -0.01em;
+.fleet p {
+  margin: 0;
 }
 
-.status-bar__meta {
-  color: var(--mute);
-  font-size: 0.78rem;
-  font-variant-numeric: tabular-nums;
+.fleet__headline {
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
 
-.status-bar__error {
+.fleet__alert {
   color: var(--danger);
   font-weight: 600;
+}
+
+.fleet__range,
+.fleet__loading {
+  color: var(--mute);
+  font-size: 0.875rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* ---------- Mapa isométrico en vivo ---------- */
@@ -455,6 +463,53 @@ body {
   justify-content: space-between;
   gap: 0.75rem 1.5rem;
   padding: 0.95rem 1.4rem 0;
+}
+
+.topology__title {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.help-tip {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1.5px solid var(--mute);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--mute);
+  font: 700 0.8rem/1 var(--font-sans);
+  cursor: pointer;
+}
+
+.help-tip:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.help-tip__bubble {
+  max-width: min(20rem, calc(100vw - 2rem));
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+/* Sin posicionamiento por ancla, el navegador centra el popover en la pantalla. */
+@supports (position-area: bottom) {
+  .help-tip__bubble {
+    inset: auto;
+    margin: 0.4rem 1rem 0 0;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-inline, flip-block;
+  }
 }
 
 .topology__subtitle {
@@ -979,13 +1034,6 @@ body {
   gap: 0.75rem;
   padding: 0.9rem 1.4rem;
   border-bottom: 1px solid var(--hairline);
-}
-
-.summary-strip__meta {
-  font-size: 0.78rem;
-  font-weight: 500;
-  color: var(--mute);
-  font-variant-numeric: tabular-nums;
 }
 
 .events-panel {
@@ -1522,6 +1570,42 @@ body {
   .charts-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* En pantallas estrechas, cada evento ocupa dos líneas: nodo y estado; descripción y hora. */
+@media (max-width: 760px) {
+  .events-table,
+  .events-table tbody {
+    display: block;
+    min-width: 0;
+  }
+
+  .events-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .events-table__row {
+    display: grid;
+    grid-template: 'node status' auto 'detail detail' auto 'time time' auto / 1fr auto;
+    align-items: center;
+    gap: 0.3rem 1rem;
+    padding: 1rem 1.4rem;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .events-table__row td {
+    padding: 0;
+    border: 0;
+  }
+
+  .events-table__row .events-table__node { grid-area: node; }
+  .events-table__row .events-table__status { grid-area: status; }
+  .events-table__row .events-table__detail { grid-area: detail; color: var(--ink); }
+  .events-table__row .events-table__time { grid-area: time; font-size: 0.8rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

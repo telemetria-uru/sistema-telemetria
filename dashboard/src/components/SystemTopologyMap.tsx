@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from 'react'
 import type { CSSProperties } from 'react'
 import { nodeLineColor } from '../nodeColors'
+import { HelpTip } from './HelpTip'
 import type { LiveConnectionState, NodeSummary } from '../types/telemetry'
 
 interface SystemTopologyMapProps {
@@ -302,12 +303,17 @@ export function SystemTopologyMap({ nodes, liveState, onSelectNode }: SystemTopo
     <section className="topology" aria-label="Recorrido de las métricas en vivo">
       <div className="topology__head">
         <div>
-          <h2 className="section-heading">Recorrido en vivo</h2>
-          <p className="topology__subtitle">
-            {isLive
-              ? 'Cada punto es un lote que el servidor acaba de recibir. La altura de cada columna es el uso de CPU.'
-              : 'Sin conexión en vivo: el mapa muestra el último estado conocido.'}
-          </p>
+          <div className="topology__title">
+            <h2 className="section-heading">Recorrido en vivo</h2>
+            <HelpTip label="Cómo leer el mapa">
+              Cada punto es un lote que el servidor acaba de recibir. La altura de cada columna es el uso de CPU.
+            </HelpTip>
+          </div>
+          {!isLive && (
+            <p className="topology__subtitle">
+              Sin conexión en vivo: el mapa muestra el último estado conocido.
+            </p>
+          )}
         </div>
         {isLive && (
           <button type="button" className="topology__pause" onClick={() => setPaused((value) => !value)}>

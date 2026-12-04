@@ -35,6 +35,27 @@ function formatDecimal(value: number, digits: number = 1): string {
   return value.toFixed(digits).replace('.', ',')
 }
 
+function formatDuration(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  if (seconds < 60) {
+    return `${seconds} s`
+  }
+  const minutes = Math.round(seconds / 60)
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+// Explica el cambio a partir del evento anterior del mismo nodo; la lista va del más reciente al más antiguo.
+function describeStatusEvent(events: NodeStatusLogEntry[], index: number): string {
+  const event = events[index]
+  if (!event || event.status === 'inactive') {
+    return 'Dejó de enviar latidos'
+  }
+  const previous = events.slice(index + 1).find((other) => other.nodeId === event.nodeId)
+  return previous?.status === 'inactive'
+    ? `Volvió tras ${formatDuration(event.timestampMs - previous.timestampMs)} inactivo`
+    : 'El servidor empezó a recibir sus latidos'
+}
+
 function loadLevelClass(pct: number): string {
   if (pct >= 85) {
     return 'micro-bar__fill--high'
@@ -225,9 +246,6 @@ export function OverviewView({
       <section className="summary-strip" aria-label="Resumen del sistema">
         <div className="summary-strip__head">
           <h2 className="section-heading">Resumen del sistema</h2>
-          <span className="summary-strip__meta">
-            {activeNodes.length} {activeNodes.length === 1 ? 'nodo activo' : 'nodos activos'}
-          </span>
         </div>
         <div className="summary-strip__grid">
           <div className="kpi-card">
@@ -307,30 +325,31 @@ export function OverviewView({
         </div>
 
         <div className="table-wrap">
-          <table className="events-table">
-            <thead>
-              <tr>
-                <th scope="col" className="events-table__col-time">Hora</th>
-                <th scope="col" className="events-table__col-node">Nodo</th>
-                <th scope="col" className="events-table__col-status">Evento</th>
-                <th scope="col">Detalle</th>
+          {/* Roles explícitos: en móvil las filas usan grid y perderían la semántica de tabla. */}
+          <table className="events-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="events-table__col-time">Hora</th>
+                <th role="columnheader" scope="col" className="events-table__col-node">Nodo</th>
+                <th role="columnheader" scope="col" className="events-table__col-status">Evento</th>
+                <th role="columnheader" scope="col">Detalle</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {statusEvents.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="events-table__empty">
+                <tr role="row">
+                  <td role="cell" colSpan={4} className="events-table__empty">
                     Sin eventos de estado registrados en las últimas 24 h.
                   </td>
                 </tr>
               ) : (
-                statusEvents.map((event) => {
+                statusEvents.map((event, index) => {
                   const nodeIdx = nodes.findIndex((n) => n.nodeId === event.nodeId)
                   const lineColor = nodeLineColor(nodeIdx)
                   return (
-                    <tr key={event.id} className="events-table__row">
-                      <td className="mono events-table__time">{formatClock(event.timestampMs)}</td>
-                      <td>
+                    <tr role="row" key={event.id} className="events-table__row">
+                      <td role="cell" className="mono events-table__time">{formatClock(event.timestampMs)}</td>
+                      <td role="cell" className="events-table__node">
                         <button
                           type="button"
                           className="events-table__node-btn"
@@ -344,7 +363,7 @@ export function OverviewView({
                           {event.nodeId}
                         </button>
                       </td>
-                      <td>
+                      <td role="cell" className="events-table__status">
                         <span
                           className={`status-badge ${event.status === 'active' ? 'status-badge--active' : 'status-badge--inactive'}`}
                         >
@@ -352,7 +371,7 @@ export function OverviewView({
                           {event.status === 'active' ? 'Activo' : 'Inactivo'}
                         </span>
                       </td>
-                      <td className="events-table__detail">{event.detail}</td>
+                      <td role="cell" className="events-table__detail">{describeStatusEvent(statusEvents, index)}</td>
                     </tr>
                   )
                 })

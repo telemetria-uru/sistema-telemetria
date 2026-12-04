@@ -193,14 +193,12 @@ function createMockClient(
         timestampMs: 1_699_999_980_000,
         nodeId: 'nodo-2',
         status: 'inactive' as const,
-        detail: 'Sin latidos (marcado inactivo)',
       },
       {
         id: 'nodo-1-active-1699999900000',
         timestampMs: 1_699_999_900_000,
         nodeId: 'nodo-1',
         status: 'active' as const,
-        detail: 'Nodo activo (agente v0.1.0)',
       },
     ]),
     ...overrides,
@@ -261,7 +259,7 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '1 h' }))
     await waitFor(() => {
-      expect(screen.getByTestId('load-phase').textContent).toContain('Ventana: 1 h')
+      expect(screen.getByRole('button', { name: '1 h' }).getAttribute('aria-pressed')).toBe('true')
     })
 
     fireEvent.click(screen.getByRole('button', { name: /Personalizado/ }))
@@ -274,9 +272,7 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
 
     await waitFor(() => {
-      expect(screen.getByTestId('load-phase').textContent).toContain(
-        '2026-12-01T10:00 -> 2026-12-01T11:00',
-      )
+      expect(screen.getByText(/^Rango:/).textContent).toContain('2026-12-01T10:00 -> 2026-12-01T11:00')
     })
 
     // Los mini-gráficos de la vista general siempre usan 5 min y no reconsultan /api/nodes.
@@ -317,15 +313,15 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     render(<App client={client} />)
 
     await waitFor(() => {
-      expect(screen.getByText(/1 activos · 1 inactivos/)).toBeTruthy()
-      expect(screen.getByTestId('load-phase').textContent).toContain('cargando series')
+      expect(screen.getByText('1 de 2 nodos activos')).toBeTruthy()
+      expect(screen.getByTestId('load-phase').textContent).toContain('Cargando series')
       // React pide las series después de pintar: sin esperar a la petición, no habría nada que resolver.
       expect(client.fetchSeries).toHaveBeenCalled()
     })
 
     resolveSeries?.({ 'nodo-1': [{ timestampMs: 1_700_000_000_000, value: 30 }] })
     await waitFor(() => {
-      expect(screen.getByTestId('load-phase').textContent).toContain('Series listas (1 puntos)')
+      expect(screen.getByTestId('load-phase').textContent).toContain('Series listas')
     })
   })
 
@@ -348,7 +344,7 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     // Sparkline SVG presente para nodo-1 y tabla de eventos reales cargada desde /api/events.
     await waitFor(() => {
       expect(screen.getByRole('img', { name: 'Serie de CPU de nodo-1' })).toBeTruthy()
-      expect(screen.getByText('Sin latidos (marcado inactivo)')).toBeTruthy()
+      expect(screen.getByText('Dejó de enviar latidos')).toBeTruthy()
     })
     expect(client.fetchStatusEvents).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Registro de eventos de estado')).toBeTruthy()
@@ -407,7 +403,7 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     render(<App client={client} />)
 
     await waitFor(() => {
-      expect(screen.getByText(/1 activos · 1 inactivos/)).toBeTruthy()
+      expect(screen.getByText('1 de 2 nodos activos')).toBeTruthy()
       expect(screen.getByTestId('live-status').textContent).toBe('En vivo')
     })
 
@@ -430,9 +426,9 @@ describe('Dashboard shell (#29) and overview (#30)', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText(/2 activos · 0 inactivos/)).toBeTruthy()
+      expect(screen.getByText('2 nodos activos')).toBeTruthy()
       expect(screen.getByText('77,5 %')).toBeTruthy()
-      expect(screen.getByText('Latido recibido (en vivo)')).toBeTruthy()
+      expect(screen.getByText('Volvió tras 50 s inactivo')).toBeTruthy()
     })
 
     // Muestra atrasada (búfer reenviado) con timestamp anterior debe ignorarse (#72).
