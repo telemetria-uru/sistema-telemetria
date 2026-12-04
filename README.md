@@ -155,4 +155,4 @@ docs/        guías, diagramas de la tesis, capturas e identidad visual
 
 ---
 
-<p align="center"><em>Dedicated to Javier Pérez (@kaucrow)</em></p>
+<p align="center"><em>Dedicated to Javier Pérez (<a href="https://github.com/kaucrow">@kaucrow</a>)</em></p>
